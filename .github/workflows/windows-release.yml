@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Check out main source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
@@ -38,7 +38,7 @@ jobs:
       # pyproject.toml allows Python >=3.12,<3.15; 3.13 is a stable in-range
       # interpreter for the Windows packaging environment.
       - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           check-latest: true
@@ -178,7 +178,7 @@ jobs:
 
       - name: Upload packaging diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-packaging-diagnostics-${{ github.run_id }}
           if-no-files-found: ignore
