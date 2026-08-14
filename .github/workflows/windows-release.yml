@@ -136,7 +136,21 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
 
-          $pythonExecutable = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          $pythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          if ($null -eq $pythonCommand) {
+              throw "Could not resolve the Python executable after setup-python configured the runner."
+          }
+
+          $pythonExecutable = [string]$pythonCommand.Path
+          if ([string]::IsNullOrWhiteSpace($pythonExecutable)) {
+              throw "The resolved Python command did not provide an executable path."
+          }
+          $pythonExecutable = [System.IO.Path]::GetFullPath($pythonExecutable)
+          if (-not (Test-Path -LiteralPath $pythonExecutable -PathType Leaf)) {
+              throw "The resolved Python executable does not exist: $pythonExecutable"
+          }
+
           & .\packaging\build_windows.ps1 `
               -PythonExecutable $pythonExecutable `
               -OutputRoot $env:OUTPUT_ROOT
