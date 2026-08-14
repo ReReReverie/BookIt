@@ -1,0 +1,230 @@
+name: Create Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Semantic version or tag, for example v0.1.0 (the v prefix is optional)"
+        required: true
+        type: string
+      release_title:
+        description: "Optional GitHub Release title"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark the GitHub Release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build and release Windows app
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out main source
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # pyproject.toml allows Python >=3.12,<3.15; 3.13 is a stable in-range
+      # interpreter for the Windows packaging environment.
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          check-latest: true
+
+      - name: Validate release inputs and reserve the tag
+        id: validate
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+          RELEASE_TITLE_INPUT: ${{ inputs.release_title }}
+          RELEASE_PRERELEASE_INPUT: ${{ inputs.prerelease }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $rawTag = $env:RELEASE_TAG_INPUT.Trim()
+          if ([string]::IsNullOrWhiteSpace($rawTag)) {
+              throw "The release_tag input is required."
+          }
+          if ($rawTag.Length -gt 128) {
+              throw "The release_tag input is too long."
+          }
+
+          $tagPattern = '^(?:v)?(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$'
+          $tagMatch = [regex]::Match(
+              $rawTag,
+              $tagPattern,
+              [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+          )
+          if (-not $tagMatch.Success) {
+              throw "release_tag must be a semantic version such as v1.2.3 or 1.2.3, with optional pre-release/build metadata."
+          }
+
+          $version = $tagMatch.Groups["version"].Value
+          $normalizedTag = "v$version"
+          $tagReference = "refs/tags/$normalizedTag"
+
+          & git show-ref --verify --quiet $tagReference 2>$null
+          $localTagExitCode = $LASTEXITCODE
+          if ($localTagExitCode -eq 0) {
+              throw "The release tag '$normalizedTag' already exists in the checked-out repository. Choose a new version."
+          }
+          if ($localTagExitCode -ne 1) {
+              throw "Could not check local tag '$normalizedTag' (git exit code $localTagExitCode)."
+          }
+
+          & git ls-remote --exit-code --refs origin $tagReference 2>$null
+          $remoteTagExitCode = $LASTEXITCODE
+          if ($remoteTagExitCode -eq 0) {
+              throw "The release tag '$normalizedTag' already exists on origin. Choose a new version."
+          }
+          if ($remoteTagExitCode -ne 2) {
+              throw "Could not query origin for tag '$normalizedTag' (git exit code $remoteTagExitCode)."
+          }
+
+          $rawTitle = $env:RELEASE_TITLE_INPUT
+          if ($rawTitle.Length -gt 200) {
+              throw "release_title must be 200 characters or fewer."
+          }
+          foreach ($character in $rawTitle.ToCharArray()) {
+              if ([char]::IsControl($character)) {
+                  throw "release_title must not contain control characters or line breaks."
+              }
+          }
+          $releaseTitle = $rawTitle.Trim()
+          if ([string]::IsNullOrWhiteSpace($releaseTitle)) {
+              $releaseTitle = "PDF to EPUB Converter $normalizedTag"
+          }
+
+          $prerelease = $env:RELEASE_PRERELEASE_INPUT.Trim().ToLowerInvariant()
+          if ($prerelease -notin @("true", "false")) {
+              throw "The prerelease input must be true or false."
+          }
+
+          $sourceSha = (& git rev-parse --verify HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sourceSha -notmatch '^[0-9a-f]{40}$') {
+              throw "Could not determine the checked-out source commit."
+          }
+
+          @(
+              "tag=$normalizedTag"
+              "version=$version"
+              "title=$releaseTitle"
+              "prerelease=$prerelease"
+              "source_sha=$sourceSha"
+          ) | ForEach-Object {
+              Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value $_ -Encoding utf8
+          }
+
+      - name: Build portable Windows distribution
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.validate.outputs.version }}
+          OUTPUT_ROOT: ${{ runner.temp }}\pdf-to-epub-release
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $pythonExecutable = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+          & .\packaging\build_windows.ps1 `
+              -PythonExecutable $pythonExecutable `
+              -OutputRoot $env:OUTPUT_ROOT
+          if ($LASTEXITCODE -ne 0) {
+              throw "The repository Windows packaging command failed (exit code $LASTEXITCODE)."
+          }
+
+          $outputRoot = (Resolve-Path -LiteralPath $env:OUTPUT_ROOT).Path
+          $portableDirectory = Join-Path $outputRoot "PDF_to_EPUB_Converter_Windows_x64"
+          $portableExecutable = Join-Path $portableDirectory "PDF_to_EPUB_Converter.exe"
+          $generatedZip = Join-Path $outputRoot "PDF_to_EPUB_Converter_Windows_x64.zip"
+
+          if (-not (Test-Path -LiteralPath $portableDirectory -PathType Container)) {
+              throw "The packaging command did not produce the portable directory: $portableDirectory"
+          }
+          if (-not (Test-Path -LiteralPath $portableExecutable -PathType Leaf)) {
+              throw "The portable directory is missing the expected executable: $portableExecutable"
+          }
+          if (-not (Test-Path -LiteralPath $generatedZip -PathType Leaf)) {
+              throw "The packaging command did not produce the expected ZIP: $generatedZip"
+          }
+          if ((Get-Item -LiteralPath $generatedZip).Length -le 0) {
+              throw "The generated portable ZIP is empty: $generatedZip"
+          }
+
+          $assetName = "PDF_to_EPUB_Converter_{0}_Windows_x64.zip" -f $env:RELEASE_VERSION
+          $assetPath = Join-Path $outputRoot $assetName
+          if (Test-Path -LiteralPath $assetPath) {
+              throw "The release asset path already exists unexpectedly: $assetPath"
+          }
+          Move-Item -LiteralPath $generatedZip -Destination $assetPath
+
+          if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+              throw "The versioned release ZIP was not created: $assetPath"
+          }
+
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "asset_path=$assetPath" -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "asset_name=$assetName" -Encoding utf8
+
+      - name: Upload packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packaging-diagnostics-${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}\pdf-to-epub-release\packaged_smoke_test.json
+            packaging\.work\requirements-resolved.txt
+            packaging\.work\pip-inspect.json
+
+      - name: Create GitHub Release and upload portable ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.validate.outputs.title }}
+          RELEASE_PRERELEASE: ${{ steps.validate.outputs.prerelease }}
+          SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
+          ASSET_PATH: ${{ steps.package.outputs.asset_path }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          if (-not (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
+              throw "GitHub CLI (gh) is not available on the Windows runner."
+          }
+          if (-not (Test-Path -LiteralPath $env:ASSET_PATH -PathType Leaf)) {
+              throw "The release asset is missing: $env:ASSET_PATH"
+          }
+
+          $releaseArguments = @(
+              "release",
+              "create",
+              $env:RELEASE_TAG,
+              $env:ASSET_PATH,
+              "--repo",
+              $env:GITHUB_REPOSITORY,
+              "--title",
+              $env:RELEASE_TITLE,
+              "--target",
+              $env:SOURCE_SHA,
+              "--generate-notes"
+          )
+          if ($env:RELEASE_PRERELEASE -eq "true") {
+              $releaseArguments += "--prerelease"
+          }
+
+          & gh @releaseArguments
+          if ($LASTEXITCODE -ne 0) {
+              throw "GitHub CLI could not create release '$env:RELEASE_TAG' or upload '$env:ASSET_PATH'."
+          }

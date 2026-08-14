@@ -41,6 +41,16 @@ python -m ruff check src tests
 python -m mypy src
 ```
 
+## Windows releases through GitHub Actions
+
+To create a portable Windows release, open **Actions**, select **Create
+Windows release**, and choose **Run workflow**. Enter a semantic version such
+as `v0.1.0` (the `v` prefix is optional), then optionally set the release title
+and pre-release checkbox. The workflow rejects an existing tag, runs the
+checked-in `packaging/build_windows.ps1` packaging process, and uploads an
+asset named like
+`PDF_to_EPUB_Converter_0.1.0_Windows_x64.zip` to the new GitHub Release.
+
 ## Input support and limits
 
 - Input is one user-selected filesystem PDF path at a time. Reachable UNC
