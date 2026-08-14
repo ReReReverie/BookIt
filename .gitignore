@@ -1,0 +1,69 @@
+# Python bytecode and test/type-checker/linter caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.mypy_cache_*/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Build and distribution output
+build/
+dist/
+*.egg-info/
+*.whl
+*.exe
+*.msi
+*.dll
+*.pyd
+*.so
+*.dylib
+/packaging/.work/
+/packaging/bundle/
+/packaging/dist/
+/packaging/dist_*/
+/packaging/licenses/
+
+# Generated review and persistence-test workspaces
+/.full-suite-review-*/
+/.persistence-*/
+/.static-review-*/
+/.skip-review-*/
+
+# Downloaded books and generated archives
+*.pdf
+*.epub
+*.mobi
+*.azw
+*.azw3
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+*.token
+
+# OS metadata
+.DS_Store
+Thumbs.db

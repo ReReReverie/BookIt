@@ -1,0 +1,126 @@
+# PDF to EPUB Converter
+
+PDF to EPUB Converter is a Windows desktop application for turning a selected
+PDF into an EPUB 3.0 package. Text-layer pages are converted to selectable,
+reflowable text. Embedded illustrations are retained when they can be
+extracted, and pages without usable text are retained as full-page images.
+
+The conversion pipeline, domain contracts, persistence adapter, EPUB writer,
+structural validator, UI controller, and PySide6 widget classes are present.
+`pdf_to_epub_converter.app` composes the Qt application, Windows paths,
+repository, analyzer, exporter, validator, scheduler, facade, controller, and
+main window.
+
+## Current source-run quickstart
+
+The exact supported Python range is `>=3.12,<3.15` (Python 3.12 through 3.14).
+From PowerShell:
+
+```powershell
+cd C:\Users\LANZ MARTENE GUIAB\Documents\Codex\2026-08-12\con\pdf_to_epub_converter
+python --version
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+python -m pip install ReportLab
+python -m pdf_to_epub_converter.app
+```
+
+ReportLab is currently imported by the analysis tests but is not yet declared
+in `pyproject.toml`; `.[dev]` is therefore not self-contained for the full test
+suite. Keep the explicit ReportLab install until the packaging configuration
+declares it. The last command starts the desktop UI. A startup dependency or
+application-path failure is reported on standard error and returns code 2.
+There is no source-run CLI conversion command.
+
+The current source-run checks are:
+
+```powershell
+python -m pytest
+python -m ruff check src tests
+python -m mypy src
+```
+
+## Input support and limits
+
+- Input is one user-selected filesystem PDF path at a time. Reachable UNC
+  paths are not explicitly rejected; the application does not upload them.
+- The analyzer uses `pypdf` for the PDF summary, `pdfplumber` for positioned
+  text and image-region extraction, `pypdfium2` for bounded rendering, and
+  Pillow for PNG assets and thumbnails.
+- A usable selectable text layer is required for reflowable text. The text
+  adapter can fall back from words to characters or plain extracted lines, but
+  it does not perform OCR.
+- Image-only or otherwise unusable pages become `IMAGE` pages with a visible
+  `no_text_layer` warning and a mandatory full-page image fallback. Disabling
+  optional illustrations does not disable this fallback.
+- Pages are classified as `TEXT`, `IMAGE`, or `MIXED`. Classification is based
+  on text volume, embedded-image coverage, overlap, and document-wide margin
+  heuristics. These heuristics can produce warnings and are not a promise of
+  perfect layout reconstruction.
+- Encrypted PDFs are rejected because no password workflow exists. Missing or
+  corrupt PDFs fail with a typed analysis error.
+
+## Conversion workflow
+
+1. Fingerprint the selected PDF with size and SHA-256 content identity.
+2. Read PDF metadata, extract positioned text and image regions, and detect
+   headings, paragraphs, repeated margin lines, and likely chapters.
+3. Render bounded image assets and thumbnails, classify each page, and attach
+   warnings for fallbacks or uncertain extraction.
+4. Keep the project as an immutable, validated snapshot. The UI controller
+   and widgets expose metadata, page classifications, cover selection, and
+   chapter-range edits through the composed facade and scheduler.
+5. Build a deterministic EPUB 3.0 archive in a temporary file, run the
+   structural validator, and atomically replace the requested output only
+   after validation succeeds.
+6. A successful Windows UI can open the EPUB or its containing folder through
+   the registered Windows application or Explorer.
+
+## Project and output locations
+
+The default Windows project root is:
+
+```text
+%LOCALAPPDATA%\PDFToEPUBConverter\projects
+```
+
+Each project owns its state below `<project-id>`:
+
+```text
+project.json                 committed complete snapshot
+draft.json                   optional incomplete recovery draft
+assets\<asset-id>\<sha256>.bin  immutable project-owned image bytes
+.staging\<transaction-id>\  temporary transaction files
+```
+
+The application also reserves `%LOCALAPPDATA%\PDFToEPUBConverter\cache` and
+`%LOCALAPPDATA%\PDFToEPUBConverter\temp` for application-owned workspaces.
+The EPUB is written to the user-selected output path. The source PDF remains
+at its selected location and is represented in project state by its path and
+fingerprint; the repository does not copy the source PDF.
+
+## Offline and privacy behavior
+
+Conversion is designed to run offline without an upload or network service.
+The application source has no cloud-project or telemetry path. Reachable UNC
+source or output paths are not currently rejected, so Windows may access a
+network share when the user selects one; this is ordinary filesystem access,
+not an application upload. Project JSON, extracted image assets, drafts, and
+temporary output use the Windows application-data locations described above.
+Project metadata includes the selected source path, PDF fingerprint, book
+metadata, page analysis, and warnings, so protect that application-data
+directory according to the needs of the machine. Installing dependencies or
+building a release may require network access; conversion itself does not
+initiate one.
+
+The filesystem adapter validates Windows path components, rejects reparse and
+link traversal at its project boundaries, verifies asset size and SHA-256
+metadata, separates drafts from committed snapshots, and preserves an
+existing output when analysis, validation, cancellation, or replacement
+fails.
+
+See [the developer guide](docs/developer-guide.md), [the user guide](docs/user-guide.md),
+[the architecture record](docs/architecture.md), and
+[third-party notices](THIRD_PARTY_NOTICES.md) for implementation details and
+release obligations.
