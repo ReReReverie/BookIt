@@ -1,7 +1,8 @@
 """Build deterministic, reference-style EPUB 3 package members.
 
-Each original PDF page receives one XHTML resource. Text remains ordinary semantic
-XHTML, while artwork-only pages use fixed layout metadata and a numeric viewport.
+Consecutive reflowable PDF pages share chapter XHTML resources so reading systems
+can paginate text continuously. Artwork-only pages remain isolated fixed-layout
+documents with numeric viewports.
 """
 
 from __future__ import annotations
@@ -307,7 +308,7 @@ class AssetResource:
 
 @dataclass(frozen=True, slots=True)
 class DocumentResource:
-    """One XHTML page document and its original PDF page."""
+    """One XHTML document spanning a reflowable run or one fixed PDF page."""
 
     manifest_id: str
     href: str
@@ -320,13 +321,13 @@ class DocumentResource:
     @property
     def page_index(self) -> int:
         if self.start_page_index != self.end_page_index:
-            raise ValueError("page documents must represent exactly one page")
+            raise ValueError("only single-page documents have one page index")
         return self.start_page_index
 
 
 @dataclass(frozen=True, slots=True)
 class SectionDocuments:
-    """TOC section and its one-page XHTML documents."""
+    """TOC section and its reflowable or fixed-layout XHTML documents."""
 
     section: ExportSection
     documents: tuple[DocumentResource, ...]
@@ -392,30 +393,38 @@ def build_epub_package(
 
     page_files: list[GeneratedFile] = []
     page_to_document: dict[int, tuple[DocumentResource, str]] = {}
-    for document_index, document in enumerate(documents, start=1):
+    for document in documents:
         check_cancellation(cancellation)
-        page = project.page_analyses[document.page_index]
+        pages = tuple(
+            project.page_analyses[document.start_page_index : document.end_page_index + 1]
+        )
         page_files.append(
             GeneratedFile(
                 path=f"OEBPS/{document.href}",
-                data=_page_xhtml(
+                data=_document_xhtml(
                     project,
                     document,
-                    page,
+                    pages,
                     resource_by_asset_id,
                     language,
                 ),
             )
         )
-        page_to_document[page.page_index] = (document, _page_anchor(page.page_index))
+        for page in pages:
+            page_to_document[page.page_index] = (document, _page_anchor(page.page_index))
+        page_range = (
+            f"page {document.start_page_index + 1}"
+            if document.start_page_index == document.end_page_index
+            else f"pages {document.start_page_index + 1}-{document.end_page_index + 1}"
+        )
         report_progress(
             progress,
             ProgressUpdate(
                 stage=ProgressStage.EXPORT,
-                completed=document_index,
+                completed=document.end_page_index + 1,
                 total=project.page_count,
-                message=f"Generated page {document_index} of {project.page_count}",
-                current_page_index=page.page_index,
+                message=f"Generated {page_range} of {project.page_count}",
+                current_page_index=document.end_page_index,
             ),
         )
 
@@ -734,7 +743,7 @@ def _section_document_resources(
     project: ConversionProject,
     sections: tuple[ExportSection, ...],
 ) -> tuple[SectionDocuments, ...]:
-    """Create exactly one XHTML resource for every original PDF page."""
+    """Group chapter text for continuous flow while isolating fixed pages."""
 
     first_explicit_page = next(
         (section.start_page_index for section in sections if not section.automatic),
@@ -742,34 +751,96 @@ def _section_document_resources(
     )
     section_groups: list[SectionDocuments] = []
     for section in sections:
-        documents = tuple(
-            DocumentResource(
-                manifest_id=f"section-{page_index + 1:03d}",
-                href=f"chapters/section-{page_index + 1:03d}.xhtml",
-                title=section.title,
-                start_page_index=page_index,
-                end_page_index=page_index,
-                fixed_layout=(
-                    project.page_analyses[page_index].effective_classification
-                    is PageClassification.IMAGE
-                ),
-                frontmatter=(
-                    first_explicit_page is not None and page_index < first_explicit_page
-                ),
+        documents: list[DocumentResource] = []
+        reflowable_start: int | None = None
+        reflowable_frontmatter = False
+        for page_index in range(section.start_page_index, section.end_page_index + 1):
+            fixed_layout = (
+                project.page_analyses[page_index].effective_classification
+                is PageClassification.IMAGE
             )
-            for page_index in range(section.start_page_index, section.end_page_index + 1)
-        )
-        section_groups.append(SectionDocuments(section=section, documents=documents))
+            frontmatter = first_explicit_page is not None and page_index < first_explicit_page
+            if fixed_layout:
+                if reflowable_start is not None:
+                    documents.append(
+                        _document_resource(
+                            section,
+                            reflowable_start,
+                            page_index - 1,
+                            fixed_layout=False,
+                            frontmatter=reflowable_frontmatter,
+                        )
+                    )
+                    reflowable_start = None
+                documents.append(
+                    _document_resource(
+                        section,
+                        page_index,
+                        page_index,
+                        fixed_layout=True,
+                        frontmatter=frontmatter,
+                    )
+                )
+                continue
+
+            if reflowable_start is None:
+                reflowable_start = page_index
+                reflowable_frontmatter = frontmatter
+            elif frontmatter != reflowable_frontmatter:
+                documents.append(
+                    _document_resource(
+                        section,
+                        reflowable_start,
+                        page_index - 1,
+                        fixed_layout=False,
+                        frontmatter=reflowable_frontmatter,
+                    )
+                )
+                reflowable_start = page_index
+                reflowable_frontmatter = frontmatter
+
+        if reflowable_start is not None:
+            documents.append(
+                _document_resource(
+                    section,
+                    reflowable_start,
+                    section.end_page_index,
+                    fixed_layout=False,
+                    frontmatter=reflowable_frontmatter,
+                )
+            )
+        section_groups.append(SectionDocuments(section=section, documents=tuple(documents)))
     return tuple(section_groups)
 
 
-def _page_xhtml(
+def _document_resource(
+    section: ExportSection,
+    start_page_index: int,
+    end_page_index: int,
+    *,
+    fixed_layout: bool,
+    frontmatter: bool,
+) -> DocumentResource:
+    return DocumentResource(
+        manifest_id=f"section-{start_page_index + 1:03d}",
+        href=f"chapters/section-{start_page_index + 1:03d}.xhtml",
+        title=section.title,
+        start_page_index=start_page_index,
+        end_page_index=end_page_index,
+        fixed_layout=fixed_layout,
+        frontmatter=frontmatter,
+    )
+
+
+def _document_xhtml(
     project: ConversionProject,
     document: DocumentResource,
-    page: PageAnalysis,
+    pages: tuple[PageAnalysis, ...],
     resources: dict[str, AssetResource],
     language: str,
 ) -> bytes:
+    if not pages:
+        raise InvalidMetadataError("EPUB document must contain at least one page")
     fixed_layout = document.fixed_layout
     root = ET.Element(
         qualified_name(EPUB_XHTML_NAMESPACE, "html"),
@@ -782,7 +853,7 @@ def _page_xhtml(
     ET.SubElement(
         head,
         qualified_name(EPUB_XHTML_NAMESPACE, "title"),
-    ).text = f"{project.metadata.title} - Page {page.page_index + 1}"
+    ).text = document.title
     ET.SubElement(head, qualified_name(EPUB_XHTML_NAMESPACE, "meta"), {"charset": "utf-8"})
     ET.SubElement(
         head,
@@ -804,20 +875,21 @@ def _page_xhtml(
         {"class": " ".join(body_classes)},
     )
     main = ET.SubElement(body, qualified_name(EPUB_XHTML_NAMESPACE, "main"))
-    page_classes = ["page"]
-    if document.frontmatter:
-        page_classes.append("frontmatter")
-    page_element = ET.SubElement(
-        main,
-        qualified_name(EPUB_XHTML_NAMESPACE, "section"),
-        {
-            "id": _page_anchor(page.page_index),
-            "class": " ".join(page_classes),
-            "data-page-index": str(page.page_index),
-            "aria-label": f"Page {page.page_index + 1}",
-        },
-    )
-    _append_page_blocks(page_element, page, resources)
+    for page in pages:
+        page_classes = ["page"]
+        if document.frontmatter:
+            page_classes.append("frontmatter")
+        page_element = ET.SubElement(
+            main,
+            qualified_name(EPUB_XHTML_NAMESPACE, "section"),
+            {
+                "id": _page_anchor(page.page_index),
+                "class": " ".join(page_classes),
+                "data-page-index": str(page.page_index),
+                "aria-label": f"Page {page.page_index + 1}",
+            },
+        )
+        _append_page_blocks(page_element, page, resources)
     return _serialize_xml(root, default_namespace=EPUB_XHTML_NAMESPACE)
 
 

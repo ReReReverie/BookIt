@@ -98,6 +98,20 @@ if ($unexpectedBooks) {
     throw "A source PDF or generated EPUB was found in the portable bundle: $($unexpectedBooks[0].FullName)"
 }
 
+$bundleAuditResult = Join-Path $OutputRoot "packaged_bundle_audit.json"
+Write-Host "Auditing the selective PySide6 bundle (400 MiB ceiling)"
+& $venvPython (Join-Path $packagingRoot "audit_bundle.py") `
+    --bundle $deliveryDirectory `
+    --result $bundleAuditResult `
+    --max-size-mib 400
+$bundleAuditExitCode = $LASTEXITCODE
+if (-not (Test-Path -LiteralPath $bundleAuditResult -PathType Leaf)) {
+    throw "The bundle audit did not write its diagnostic report: $bundleAuditResult"
+}
+if ($bundleAuditExitCode -ne 0) {
+    throw "The packaged bundle audit failed (exit code $bundleAuditExitCode). See $bundleAuditResult"
+}
+
 $portableZip = "$deliveryDirectory.zip"
 if (Test-Path -LiteralPath $portableZip) {
     Remove-Item -LiteralPath $portableZip -Force

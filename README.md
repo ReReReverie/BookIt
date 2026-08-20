@@ -51,6 +51,28 @@ checked-in `packaging/build_windows.ps1` packaging process, and uploads an
 asset named like
 `PDF_to_EPUB_Converter_0.1.0_Windows_x64.zip` to the new GitHub Release.
 
+The one-folder build deliberately ships only the PySide6 Core, Gui, and Widgets
+bindings used by the application. Its six functional plugin files are
+`platforms/qwindows.dll`, `platforms/qoffscreen.dll`,
+`imageformats/qgif.dll`, `qico.dll`, and `qjpeg.dll`, plus one compatible
+Windows style. The seven allowed filenames across those categories include
+`styles/qwindowsvistastyle.dll` for older PySide6 releases and
+`styles/qmodernwindowsstyle.dll` for PySide6 6.11+; a bundle must contain one
+style variant available for its PySide6 version. Optional Qt module families,
+translations, QML, and other plugin categories are rejected. After the delivery
+directory is staged, `packaging/audit_bundle.py` writes
+`packaged_bundle_audit.json` and enforces a hard 400 MiB extracted-size ceiling
+(350–380 MiB is the informational target). The ZIP is created only after this
+audit passes. The build then launches the packaged executable in an isolated
+offscreen smoke test; the smoke gate checks startup, application-data creation,
+PNG/JPEG decoding, and the WindowsVista style, and writes
+`packaged_smoke_test.json`.
+
+The build also runs `packaging/collect_licenses.py` against the resolved build
+environment. Exact license and notice files for the shipped distributions,
+including the Qt/PySide6 split packages and PDFium notices, are copied into the
+bundle with a deterministic `LICENSE_MANIFEST.json`.
+
 ## Input support and limits
 
 - Input is one user-selected filesystem PDF path at a time. Reachable UNC

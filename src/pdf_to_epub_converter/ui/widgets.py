@@ -1033,7 +1033,7 @@ if QT_AVAILABLE:
             path, _filter = QtWidgets.QFileDialog.getSaveFileName(
                 self,
                 "Save EPUB",
-                self.output_edit.text() or "book.epub",
+                self.output_edit.text(),
                 "EPUB files (*.epub);;All files (*.*)",
             )
             if path:

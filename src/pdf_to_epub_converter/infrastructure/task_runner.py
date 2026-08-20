@@ -12,7 +12,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast
 
 from pdf_to_epub_converter.domain.contracts import (
     CancellationRequested,
@@ -23,21 +23,32 @@ from pdf_to_epub_converter.domain.models import ProgressUpdate
 
 from .cancellation import CancellationTokenSource
 
+QObject: Any = None
+QRunnable: Any = None
+QThreadPool: Any = None
+Signal: Any = None
+
 try:  # PySide6 is a runtime dependency of the desktop app, not of the domain.
-    from PySide6.QtCore import (  # type: ignore[import-not-found]
-        QObject,
-        QRunnable,
-        QThreadPool,
-        Signal,
+    from PySide6.QtCore import (
+        QObject as _QObject,
+    )
+    from PySide6.QtCore import (
+        QRunnable as _QRunnable,
+    )
+    from PySide6.QtCore import (
+        QThreadPool as _QThreadPool,
+    )
+    from PySide6.QtCore import (
+        Signal as _Signal,
     )
 except ImportError as error:  # pragma: no cover - exercised through guard tests
-    QObject = None
-    QRunnable = None
-    QThreadPool = None
-    Signal = None
     _QT_IMPORT_ERROR: ImportError | None = error
     QT_AVAILABLE = False
 else:
+    QObject = _QObject
+    QRunnable = _QRunnable
+    QThreadPool = _QThreadPool
+    Signal = _Signal
     _QT_IMPORT_ERROR = None
     QT_AVAILABLE = True
 

@@ -198,6 +198,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           path: |
+            ${{ runner.temp }}\pdf-to-epub-release\packaged_bundle_audit.json
             ${{ runner.temp }}\pdf-to-epub-release\packaged_smoke_test.json
             packaging\.work\requirements-resolved.txt
             packaging\.work\pip-inspect.json

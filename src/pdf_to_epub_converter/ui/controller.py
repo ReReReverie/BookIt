@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
+from ..infrastructure.filenames import suggested_epub_filename
 from .models import (
     AnalysisOutput,
     AutosaveState,
@@ -143,6 +144,7 @@ class MainWindowController:
             autosave=AutosaveState.CLEAN,
             busy=False,
             close_ready=False,
+            output_path=self._suggested_output_path(project.source_path),
             completed_output_path=None,
             replace_required_path=None,
             operation=None,
@@ -506,6 +508,11 @@ class MainWindowController:
             raise TypeError("output_path must be a string")
         self._replace_state(output_path=output_path.strip(), replace_required_path=None)
         return True
+
+    @staticmethod
+    def _suggested_output_path(source_path: str) -> str:
+        source = Path(source_path)
+        return str(source.with_name(suggested_epub_filename(source.name)))
 
     def export(self, output_path: str | None = None, *, replace_existing: bool = False) -> bool:
         """Validate the destination and submit a non-blocking export."""
@@ -1015,6 +1022,7 @@ class MainWindowController:
             progress=ProgressView(OperationKind.ANALYSIS, "complete", 1, 1, "Analysis complete."),
             error=None,
             autosave=AutosaveState.SCHEDULED,
+            output_path=self._suggested_output_path(raw_output.project.source_path),
             completed_output_path=None,
             replace_required_path=None,
         )

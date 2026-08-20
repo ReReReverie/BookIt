@@ -416,6 +416,24 @@ def test_startup_import_signals_and_drop_validation(tmp_path: Path) -> None:
     assert controller.state.project == project
 
 
+def test_pdf_name_becomes_default_epub_name_after_analysis_and_restore(tmp_path: Path) -> None:
+    source = tmp_path / "Quarterly Report.PDF"
+    source.write_bytes(b"pdf")
+    project = make_project(str(source))
+    facade = FakeFacade(project)
+    scheduler = FakeScheduler()
+    controller = MainWindowController(facade, scheduler)
+
+    analyze_project(controller, scheduler, facade, str(source))
+
+    expected_output = str(tmp_path / "Quarterly Report.epub")
+    assert controller.state.output_path == expected_output
+
+    restored_controller = MainWindowController(facade, scheduler)
+    restored_controller.restore_project(project)
+    assert restored_controller.state.output_path == expected_output
+
+
 def test_metadata_edits_and_classification_changes_cross_facade_boundary(tmp_path: Path) -> None:
     source = tmp_path / "book.pdf"
     source.write_bytes(b"pdf")

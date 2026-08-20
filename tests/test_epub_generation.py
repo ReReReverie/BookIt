@@ -702,6 +702,55 @@ def test_multipage_fixed_section_creates_one_spine_document_per_page(
         assert [href.split("#", maxsplit=1)[0] for href in page_hrefs] == document_hrefs
 
 
+def test_multipage_reflowable_section_flows_through_one_spine_document(
+    tmp_path: Path,
+) -> None:
+    project = complete_project(
+        "multipage-reflowable-project",
+        [text_page(index) for index in range(3)],
+        chapters=[ChapterDefinition("Flowing chapter", 0, 2)],
+    )
+    output = tmp_path / "multipage-reflowable.epub"
+
+    result = export_with_real_validator(project, reader_for(project), output)
+
+    assert result.succeeded
+    assert EpubStructuralValidator().validate(str(output)) == ()
+    with zipfile.ZipFile(output) as archive:
+        package = ET.fromstring(archive.read("OEBPS/content.opf"))
+        spine = package.find(f"{{{OPF_NAMESPACE}}}spine")
+        assert spine is not None
+        assert [
+            itemref.attrib
+            for itemref in spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
+        ] == [{"idref": "section-001"}]
+
+        document = ET.fromstring(archive.read("OEBPS/chapters/section-001.xhtml"))
+        page_sections = document.findall(f".//{{{XHTML_NAMESPACE}}}section[@class='page']")
+        assert [section.attrib["id"] for section in page_sections] == [
+            "page-0001",
+            "page-0002",
+            "page-0003",
+        ]
+        assert "OEBPS/chapters/section-002.xhtml" not in archive.namelist()
+        assert "OEBPS/chapters/section-003.xhtml" not in archive.namelist()
+
+        navigation = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
+        page_list = next(
+            element
+            for element in navigation.iter(f"{{{XHTML_NAMESPACE}}}nav")
+            if element.attrib[f"{{{EPUB_NAMESPACE}}}type"] == "page-list"
+        )
+        assert [
+            link.attrib["href"]
+            for link in page_list.iter(f"{{{XHTML_NAMESPACE}}}a")
+        ] == [
+            "chapters/section-001.xhtml#page-0001",
+            "chapters/section-001.xhtml#page-0002",
+            "chapters/section-001.xhtml#page-0003",
+        ]
+
+
 def test_mixed_layout_uses_fixed_layout_property_on_spine_itemref(tmp_path: Path) -> None:
     project = complete_project(
         "mixed-layout-project",

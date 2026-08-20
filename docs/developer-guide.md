@@ -231,41 +231,62 @@ specific Windows tests are skipped when run on another operating system.
 
 The wheel uses Hatchling and the `src` layout. The declared GUI script is
 `pdf-to-epub-converter = pdf_to_epub_converter.app:main`.
-`packaging/pdf_to_epub_converter.spec` resolves paths relative to the project.
-It is still labeled for the former placeholder and has empty `hiddenimports`
-and `datas` lists. It has not been brought into line with the composed
-application, so reinspect its import collection and data/binary handling rather
-than relying on this snapshot.
+`packaging/pdf_to_epub_converter.spec` resolves paths relative to the project
+and builds the live application as a Windows one-folder distribution. It keeps
+the PDFium, Pillow, cryptography, and other non-Qt native dependencies needed by
+the application while explicitly limiting PySide6 to the Core, Gui, and Widgets
+bindings. The corresponding custom hooks retain the native dependencies of
+those modules but allow only the three functional Qt plugin categories used by
+the application:
 
-The milestone spec can be invoked with the following command. It depends on
-the later final packaging spec and must not be treated as a release recipe:
+- `platforms/qwindows.dll` and `platforms/qoffscreen.dll`;
+- one compatible style, either `styles/qwindowsvistastyle.dll` on older
+  PySide6 releases or `styles/qmodernwindowsstyle.dll` on PySide6 6.11+; and
+- `imageformats/qgif.dll`, `qico.dll`, and `qjpeg.dll`.
+
+There are six functional plugin files in a bundle and seven allowed filenames
+across the two style-plugin version variants. The audit requires one available
+compatible style for the installed PySide6 version. The smoke gate verifies the
+`WindowsVista` style key regardless of which compatible filename supplies it.
+Translations, QML/Quick, WebEngine, and other optional Qt module/plugin
+families are not part of the release bundle and are rejected by the bundle
+audit.
+
+Build a portable distribution with the checked-in script:
 
 ```powershell
-python -m pip install -e ".[dev]"
-python -m PyInstaller packaging/pdf_to_epub_converter.spec --noconfirm --clean
+.\packaging\build_windows.ps1 -OutputRoot .\outputs -ForceOutput
 ```
 
-This command depends on PyInstaller being installed. Because the spec still
-contains its former-placeholder assumptions, it does not produce a verified
-final portable converter build.
+The script creates or reuses `packaging/.venv`, resolves the packaging
+dependencies, records `pip-inspect.json` and `requirements-resolved.txt`, and
+collects exact license/notice files with
+`packaging/collect_licenses.py`. The generated distribution-specific files and
+`LICENSE_MANIFEST.json` are copied into the portable bundle; the build fails if
+a required distribution or license file is missing.
 
-The final packaging spec depends on later implementation work. Before using
-it for a release, the packaging owner must:
+After the delivery directory is copied and checked for source PDFs or generated
+EPUBs, the script runs the real bundle audit:
 
-1. include the implemented UI, analysis, EPUB, persistence, and infrastructure
-   modules and any required Qt/PDFium data or binary files;
-2. run the complete test and static-check set, then a clean Windows smoke test
-   of import, export, validation, cancellation, relinking, and open actions;
-3. record exact resolved package versions from the final build environment;
-4. copy the license and notice files for every shipped distribution, including
-   Qt/PySide6 components and all `pypdfium2` PDFium `BUILD_LICENSES` files, into
-   the portable distribution; and
-5. update `THIRD_PARTY_NOTICES.md` or its generated release appendix with the
-   final versions and copied-file paths.
+```powershell
+python packaging/audit_bundle.py `
+  --bundle .\outputs\PDF_to_EPUB_Converter_Windows_x64 `
+  --result .\outputs\packaged_bundle_audit.json `
+  --max-size-mib 400
+```
 
-Do not add future modules to `hiddenimports` until they are implemented and
-import-safe. Do not treat the current spec as evidence that the final UI is
-packaged.
+The audit report is deterministic, contains relative paths and stable error
+identifiers, requires the three Qt/PySide6 modules, the five fixed plugin files,
+and one of the two compatible style filenames (seven allowed filenames across
+the version variants), and enforces the hard 400 MiB extracted-size ceiling. A
+bundle exactly at the ceiling passes; 350–380 MiB is an informational preferred
+range. The ZIP is created only after the audit passes. The subsequent isolated packaged smoke
+test sets `QT_QPA_PLATFORM=offscreen` and the opt-in
+`PDF_TO_EPUB_CONVERTER_SMOKE_TEST=1`; it verifies startup and application-data
+creation plus the Qt image-decoder and WindowsVista-style capabilities. Both
+`packaged_bundle_audit.json` and `packaged_smoke_test.json` are release
+diagnostics and are uploaded by the GitHub Actions workflow even when a build
+step fails.
 
 ## Extension points
 

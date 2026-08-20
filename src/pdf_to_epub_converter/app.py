@@ -86,7 +86,7 @@ def build_application(
         raise ApplicationNotReadyError(str(error)) from error
 
     try:
-        from PySide6 import QtWidgets  # type: ignore[import-not-found]
+        from PySide6 import QtWidgets
     except ImportError as error:  # pragma: no cover - covered by startup guard
         raise ApplicationNotReadyError(
             "PySide6 could not be imported; install the desktop dependencies "

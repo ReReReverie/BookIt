@@ -6,13 +6,18 @@ import ctypes
 import gc
 import os
 import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-from pdf_to_epub_converter.domain.contracts import CancellationRequested, CancellationToken
+from pdf_to_epub_converter.domain.contracts import (
+    CancellationRequested,
+    CancellationToken,
+    ProgressReporter,
+)
 from pdf_to_epub_converter.domain.models import ProgressStage, ProgressUpdate
 from pdf_to_epub_converter.infrastructure import (
     AnalysisProgressAggregator,
@@ -26,6 +31,7 @@ from pdf_to_epub_converter.infrastructure import (
     QtUnavailableError,
     TaskError,
     TaskRunner,
+    TaskState,
     TemporaryWorkspace,
     TemporaryWorkspaceError,
     is_windows_reserved_name,
@@ -705,6 +711,73 @@ def test_open_helpers_raise_explicit_errors_without_invoking_a_shell(
     )
     with pytest.raises(PlatformNotSupportedError):
         open_file(file_path)
+
+
+def test_qt_import_guard_blocks_pyside6_before_task_runner_import() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    environment = os.environ.copy()
+    source_root = project_root / "src"
+    pythonpath_entries = [str(source_root)]
+    existing_pythonpath = environment.get("PYTHONPATH")
+    if existing_pythonpath:
+        pythonpath_entries.append(existing_pythonpath)
+    environment["PYTHONPATH"] = os.pathsep.join(pythonpath_entries)
+    script = """
+from importlib.abc import MetaPathFinder
+import sys
+
+
+class BlockPySide6(MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "PySide6" or fullname.startswith("PySide6."):
+            raise ModuleNotFoundError("PySide6 intentionally blocked", name=fullname)
+        return None
+
+
+sys.meta_path.insert(0, BlockPySide6())
+
+from pdf_to_epub_converter.infrastructure.task_runner import (
+    QtUnavailableError,
+    TaskRunner,
+    qt_available,
+)
+
+assert not qt_available()
+try:
+    TaskRunner()
+except QtUnavailableError as error:
+    assert "PySide6" in str(error)
+else:
+    raise AssertionError("TaskRunner did not reject a missing PySide6 import")
+"""
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=project_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_qt_task_runner_returns_typed_result_and_succeeds() -> None:
+    if not qt_available():
+        pytest.skip("PySide6 is not installed")
+
+    def operation(_token: CancellationToken, _progress: ProgressReporter) -> int:
+        return 42
+
+    runner = TaskRunner()
+    try:
+        handle = runner.submit(operation)
+        result: int = handle.result(timeout=5)
+        assert result == 42
+        assert handle.state is TaskState.SUCCEEDED
+    finally:
+        runner.close(wait=True)
 
 
 def test_qt_import_guard_is_actionable_when_pyside_is_unavailable() -> None:

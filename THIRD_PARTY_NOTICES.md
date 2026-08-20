@@ -20,6 +20,18 @@ Python runtime, PyInstaller hooks, PDFium binary, and platform. Dependency
 versions are not locked in the current project, so the version column below is
 not a release manifest.
 
+The portable build is a selective PySide6 Core/Gui/Widgets bundle. Its three
+functional Qt plugin categories contain six files: the two platform plugins,
+one compatible Windows style, and the three image-format plugins. The seven
+allowed filenames across version variants are `platforms/qwindows.dll`,
+`platforms/qoffscreen.dll`, `styles/qwindowsvistastyle.dll` for older
+PySide6 releases, `styles/qmodernwindowsstyle.dll` for PySide6 6.11+, and
+`imageformats/qgif.dll`, `qico.dll`, and `qjpeg.dll`. The audit requires
+one available compatible style and rejects other Qt module families,
+translations, QML/Quick, WebEngine, and unallowlisted plugins. License files
+remain included and count toward the hard 400 MiB extracted-bundle ceiling,
+even when a license path resembles a prohibited artifact name.
+
 ## Inspection snapshot
 
 The following was observed in the available Python 3.14.6 environment on
@@ -148,18 +160,19 @@ the Python package table above.
 
 ## Required portable-distribution procedure
 
-The packaging owner should run the following from the final, clean build
-environment after dependency resolution. The exact output directory and
-PyInstaller datas entries belong in the final spec. In the inspected milestone,
-the spec is still labeled for the former placeholder and has no license datas
-entries. It has not been verified against the now-composed application.
+The checked-in Windows packaging process performs license collection in the
+same resolved environment used for the one-folder build. The build script
+creates or reuses `packaging/.venv`, installs the packaging extras, records
+resolved dependency evidence, and runs `packaging/collect_licenses.py`.
+The PyInstaller spec then adds the generated `packaging/licenses` tree to the
+portable bundle below `licenses/`.
 
-1. Record the resolved graph and versions:
+1. The build script records the resolved graph and versions in
+   `packaging/.work`:
 
    ```powershell
-   New-Item -ItemType Directory -Force build | Out-Null
-   python -m pip inspect > build\pip-inspect.json
-   python -m pip list --format=freeze > build\requirements-resolved.txt
+   python -m pip inspect > packaging\.work\pip-inspect.json
+   python -m pip list --format=freeze > packaging\.work\requirements-resolved.txt
    ```
 
 2. Enumerate every shipped distribution, including PySide6 split packages,
@@ -170,9 +183,11 @@ entries. It has not been verified against the now-composed application.
    into a distribution-specific subdirectory such as
    `licenses\<distribution-name>\`.
 
-   This read-only metadata-driven helper is a starting point for the final
-   packaging script. Run it in the final build environment and review its
-   output; it intentionally does not replace the manual Qt/PDFium checks:
+   The checked-in `collect_licenses.py` performs this metadata-driven copy,
+   also honors metadata-declared license files, records SHA-256 digests, and
+   fails when required distributions or license files are missing. Review its
+   generated `packaging/licenses/LICENSE_MANIFEST.json`; the helper below is
+   only a manual cross-check and does not replace the Qt/PDFium review:
 
    ```powershell
    @'
@@ -219,25 +234,27 @@ entries. It has not been verified against the now-composed application.
    cryptography, cffi, and pycparser license files listed above as a release
    gate; the observed identifiers alone are insufficient.
 
-4. Add the generated `licenses\` directory to the final portable bundle and
-   expose it through the application distribution's documented notices entry.
-   The file names and versions in the release appendix must match the actual
-   bundle, not merely the lower bounds in `pyproject.toml`.
+4. Confirm that the generated `licenses\` directory and
+   `LICENSE_MANIFEST.json` are present in the portable bundle. The checked-in
+   spec adds them below `licenses/`; the file names and versions in the release
+   appendix must match the actual bundle, not merely the lower bounds in
+   `pyproject.toml`.
 
-5. Before release, compare the bundle against `build\pip-inspect.json`, run a
-   clean Windows smoke test, and verify that the license directory survives
-   both one-folder and one-file packaging modes if both are supported.
+5. Before release, compare the bundle against
+   `packaging/.work/pip-inspect.json` and
+   `packaging/.work/requirements-resolved.txt`, then run the bundle audit
+   with a 400 MiB ceiling and the isolated Windows smoke test. The audit report
+   and smoke report are retained as release diagnostics; the ZIP is created
+   only after the audit succeeds.
 
 ## Current unresolved release items
 
-- The project has no locked dependency file or final package versions.
-- PySide6, its split wheels, and PyInstaller were not installed in the
-  inspected environment, so their exact local license paths remain to be
-  collected from the release environment.
-- cryptography, cffi, and pycparser were inspected, but their observed versions
-  are not locked. Their exact license files must be recollected from the final
-  resolved wheels and included in the portable bundle.
-- The current PyInstaller spec does not add a license directory or final Qt,
-  PDFium, or UI data files.
-- The final package must determine whether the selected PDFium build links
-  additional runtime libraries and must include their notices.
+- Dependency versions are resolved at build time rather than locked in the
+  repository; `requirements-resolved.txt` and `LICENSE_MANIFEST.json` from
+  the same build are authoritative for a release.
+- The inspection table above is a historical environment snapshot, not a
+  release manifest. The build must use the exact files and versions recorded by
+  the generated manifest, including the PySide6 split wheels and PyInstaller.
+- The selected PDFium wheel may add or rename native-component notices between
+  releases. Review every generated `BUILD_LICENSES` file and include any
+  Python or Visual C++ runtime notices when those runtimes are bundled.
