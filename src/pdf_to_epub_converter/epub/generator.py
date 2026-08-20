@@ -1245,7 +1245,14 @@ def _package_opf(
     for document in documents:
         itemref_attributes = {"idref": document.manifest_id}
         if document.fixed_layout:
-            itemref_attributes["properties"] = "rendition:layout-pre-paginated"
+            spread_position = (
+                "page-spread-left"
+                if document.start_page_index % 2 == 0
+                else "page-spread-right"
+            )
+            itemref_attributes["properties"] = (
+                f"rendition:layout-pre-paginated {spread_position}"
+            )
         ET.SubElement(
             spine,
             qualified_name(EPUB_PACKAGE_NAMESPACE, "itemref"),

@@ -654,10 +654,11 @@ def test_multipage_fixed_section_creates_one_spine_document_per_page(
         }
         itemrefs = spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
         assert len(itemrefs) == 3
-        assert all(
-            itemref.attrib.get("properties") == "rendition:layout-pre-paginated"
-            for itemref in itemrefs
-        )
+        assert [itemref.attrib.get("properties") for itemref in itemrefs] == [
+            "rendition:layout-pre-paginated page-spread-left",
+            "rendition:layout-pre-paginated page-spread-right",
+            "rendition:layout-pre-paginated page-spread-left",
+        ]
 
         expected_viewports = [
             "width=600, height=800",
@@ -790,7 +791,7 @@ def test_mixed_layout_uses_fixed_layout_property_on_spine_itemref(tmp_path: Path
     }
     assert itemrefs == {
         "section-001": None,
-        "section-002": "rendition:layout-pre-paginated",
+        "section-002": "rendition:layout-pre-paginated page-spread-right",
     }
 
 
