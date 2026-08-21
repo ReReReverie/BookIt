@@ -1,4 +1,5 @@
 name: Create Windows release
+run-name: Release ${{ inputs.release_tag }} from ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -21,18 +22,22 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     name: Build and release Windows app
     runs-on: windows-2022
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
     steps:
-      - name: Check out main source
+      - name: Check out selected release source
         uses: actions/checkout@v7
         with:
-          ref: main
           fetch-depth: 0
 
       # pyproject.toml allows Python >=3.12,<3.15; 3.13 is a stable in-range
@@ -41,7 +46,45 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-          check-latest: true
+
+      - name: Install release dependencies
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $basePython = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          if ($null -eq $basePython) {
+              throw "Could not resolve the Python executable after setup-python configured the runner."
+          }
+
+          & ([string]$basePython.Path) -m venv .\packaging\.venv
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not create the release packaging environment."
+          }
+
+          $releasePython = (Resolve-Path -LiteralPath ".\packaging\.venv\Scripts\python.exe").Path
+          & $releasePython -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not upgrade pip in the release packaging environment."
+          }
+          & $releasePython -m pip install --upgrade -e ".[dev,packaging]"
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not install the release dependencies."
+          }
+
+      - name: Verify release source
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $releasePython = (Resolve-Path -LiteralPath ".\packaging\.venv\Scripts\python.exe").Path
+          & $releasePython -m pytest
+          if ($LASTEXITCODE -ne 0) { throw "The test suite failed." }
+          & $releasePython -m ruff check src tests
+          if ($LASTEXITCODE -ne 0) { throw "Ruff found source or test issues." }
+          & $releasePython -m mypy src
+          if ($LASTEXITCODE -ne 0) { throw "Mypy found typing errors." }
 
       - name: Validate release inputs and reserve the tag
         id: validate
@@ -136,24 +179,15 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
 
-          $pythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
-              Select-Object -First 1
-          if ($null -eq $pythonCommand) {
-              throw "Could not resolve the Python executable after setup-python configured the runner."
-          }
-
-          $pythonExecutable = [string]$pythonCommand.Path
-          if ([string]::IsNullOrWhiteSpace($pythonExecutable)) {
-              throw "The resolved Python command did not provide an executable path."
-          }
-          $pythonExecutable = [System.IO.Path]::GetFullPath($pythonExecutable)
+          $pythonExecutable = (Resolve-Path -LiteralPath ".\packaging\.venv\Scripts\python.exe").Path
           if (-not (Test-Path -LiteralPath $pythonExecutable -PathType Leaf)) {
-              throw "The resolved Python executable does not exist: $pythonExecutable"
+              throw "The release packaging Python executable does not exist: $pythonExecutable"
           }
 
           & .\packaging\build_windows.ps1 `
               -PythonExecutable $pythonExecutable `
-              -OutputRoot $env:OUTPUT_ROOT
+              -OutputRoot $env:OUTPUT_ROOT `
+              -SkipInstall
           if ($LASTEXITCODE -ne 0) {
               throw "The repository Windows packaging command failed (exit code $LASTEXITCODE)."
           }
