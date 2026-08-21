@@ -29,7 +29,9 @@ concurrency:
 jobs:
   build-and-release:
     name: Build and release Windows app
-    runs-on: windows-2022
+    # Windows Server 2025 matches the current Windows filesystem semantics used
+    # by the handle-pinned persistence cleanup tests and is a GA hosted image.
+    runs-on: windows-2025
     timeout-minutes: 60
     defaults:
       run:
@@ -40,12 +42,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      # pyproject.toml allows Python >=3.12,<3.15; 3.13 is a stable in-range
-      # interpreter for the Windows packaging environment.
-      - name: Set up Python 3.13
+      # pyproject.toml allows Python >=3.12,<3.15; 3.14 matches the verified
+      # current Windows packaging environment.
+      - name: Set up Python 3.14
         uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Install release dependencies
         run: |

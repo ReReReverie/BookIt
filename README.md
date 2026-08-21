@@ -29,19 +29,16 @@ The exact supported Python range is `>=3.12,<3.15` (Python 3.12 through 3.14).
 From PowerShell:
 
 ```powershell
-cd C:\Users\LANZ MARTENE GUIAB\Documents\Codex\2026-08-12\con\pdf_to_epub_converter
+cd path\to\BookIt
 python --version
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-python -m pip install ReportLab
 python -m pdf_to_epub_converter.app
 ```
 
-ReportLab is currently imported by the analysis tests but is not yet declared
-in `pyproject.toml`; `.[dev]` is therefore not self-contained for the full test
-suite. Keep the explicit ReportLab install until the packaging configuration
-declares it. The last command starts the desktop UI. A startup dependency or
+The `dev` extra includes the complete test, lint, type-checking, and packaging
+toolchain. The last command starts the desktop UI. A startup dependency or
 application-path failure is reported on standard error and returns code 2.
 There is no source-run CLI conversion command.
 
@@ -62,6 +59,8 @@ and pre-release checkbox. The workflow rejects an existing tag, runs the
 checked-in `packaging/build_windows.ps1` packaging process, and uploads an
 asset named like
 `PDF_to_EPUB_Converter_0.1.0_Windows_x64.zip` to the new GitHub Release.
+The release job is pinned to Windows Server 2025 and Python 3.14. It runs the
+full test suite, Ruff, and mypy before packaging or creating the release tag.
 
 The one-folder build deliberately ships only the PySide6 Core, Gui, and Widgets
 bindings used by the application. Its six functional plugin files are

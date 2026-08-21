@@ -13,6 +13,7 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PACKAGING_ROOT = PROJECT_ROOT / "packaging"
+RELEASE_WORKFLOW = PROJECT_ROOT / ".github" / "workflows" / "windows-release.yml"
 AUDIT_SCRIPT = PACKAGING_ROOT / "audit_bundle.py"
 COMMON_REQUIRED_PATHS = (
     "_internal/PySide6/QtCore.pyd",
@@ -147,6 +148,14 @@ def test_windows_build_audits_before_zip_creation() -> None:
     assert audit_position < zip_position
     assert "packaged_bundle_audit.json" in build_script
     assert "bundleAuditExitCode" in build_script
+
+
+def test_release_workflow_uses_current_windows_runner() -> None:
+    workflow = _read(RELEASE_WORKFLOW)
+
+    assert "runs-on: windows-2025" in workflow
+    assert "runs-on: windows-2022" not in workflow
+    assert 'python-version: "3.14"' in workflow
 
 
 def test_audit_accepts_selective_bundle_and_is_deterministic(tmp_path: Path) -> None:

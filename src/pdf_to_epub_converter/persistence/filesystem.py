@@ -338,7 +338,7 @@ class _WindowsFileSystemApi:
             ]
 
         class IoStatusUnion(ctypes.Union):
-            _fields_ = [  # noqa: RUF012 - ctypes requires this mutable descriptor.
+            _fields_ = [  # ctypes requires this mutable descriptor.
                 ("status", ctypes.c_long),
                 ("pointer", wintypes.LPVOID),
             ]

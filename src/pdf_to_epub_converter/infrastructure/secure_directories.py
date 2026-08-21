@@ -652,7 +652,7 @@ if os.name == "nt":
         ]
 
     class _IoStatusUnion(ctypes.Union):
-        _fields_ = [  # noqa: RUF012 - ctypes requires this mutable class descriptor.
+        _fields_ = [  # ctypes requires this mutable class descriptor.
             ("status", ctypes.c_long),
             ("pointer", wintypes.LPVOID),
         ]
