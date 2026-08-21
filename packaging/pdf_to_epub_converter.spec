@@ -14,6 +14,8 @@ from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 project_root = Path(SPECPATH).resolve().parent
 source_root = project_root / "src"
 entry_point = source_root / "pdf_to_epub_converter" / "app.py"
+application_icon_png = source_root / "pdf_to_epub_converter" / "assets" / "app_icon.png"
+executable_icon = Path(SPECPATH).resolve() / "app_icon.ico"
 launcher = Path(SPECPATH).resolve() / "launcher.py"
 bundle_root = Path(SPECPATH).resolve() / "bundle"
 license_root = Path(SPECPATH).resolve() / "licenses"
@@ -22,6 +24,10 @@ hooks_root = Path(SPECPATH).resolve() / "pyinstaller_hooks"
 
 if not entry_point.is_file():
     raise FileNotFoundError(f"The live application entry point is missing: {entry_point}")
+if not application_icon_png.is_file():
+    raise FileNotFoundError(f"The application icon is missing: {application_icon_png}")
+if not executable_icon.is_file():
+    raise FileNotFoundError(f"The Windows executable icon is missing: {executable_icon}")
 if not launcher.is_file():
     raise FileNotFoundError(f"The package-context launcher is missing: {launcher}")
 if not runtime_hook.is_file():
@@ -54,6 +60,8 @@ def _append_unique_names(target: list[str], values: list[str]) -> None:
 datas: list[tuple[str, str]] = []
 binaries: list[tuple[str, str]] = []
 hidden_imports: list[str] = []
+
+datas.append((str(application_icon_png), "pdf_to_epub_converter/assets"))
 
 PYSIDE6_DISTRIBUTION = "PySide6"
 SELECTIVE_QT_MODULES = (
@@ -201,6 +209,7 @@ executable = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon=str(executable_icon),
 )
 portable_directory = COLLECT(
     executable,

@@ -1,6 +1,18 @@
-# PDF to EPUB Converter
+<p align="center">
+  <img src="docs/assets/bookit-banner.png" alt="BookIT — PDF to EPUB Converter" width="100%">
+</p>
 
-PDF to EPUB Converter is a Windows desktop application for turning a selected
+<p align="center">
+  <strong>Private, offline PDF-to-EPUB conversion for Windows.</strong>
+</p>
+
+<p align="center">
+  <img alt="Python 3.12–3.14" src="https://img.shields.io/badge/Python-3.12%E2%80%933.14-4b2e1f?style=flat-square&logo=python&logoColor=white">
+  <img alt="EPUB 3.0" src="https://img.shields.io/badge/EPUB-3.0-74846c?style=flat-square">
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows-4b2e1f?style=flat-square&logo=windows&logoColor=white">
+</p>
+
+BookIT is a Windows desktop application for turning a selected
 PDF into an EPUB 3.0 package. Text-layer pages are converted to selectable,
 reflowable text. Embedded illustrations are retained when they can be
 extracted, and pages without usable text are retained as full-page images.

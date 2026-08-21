@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .infrastructure.external_open import open_file, open_folder
@@ -62,6 +63,12 @@ class _ExternalOpener:
         open_folder(path)
 
 
+def _application_icon_path() -> Path:
+    """Return the icon shipped beside the application package."""
+
+    return Path(__file__).resolve().parent / "assets" / "app_icon.png"
+
+
 def build_application(
     arguments: Sequence[str] | None = None,
     *,
@@ -86,7 +93,7 @@ def build_application(
         raise ApplicationNotReadyError(str(error)) from error
 
     try:
-        from PySide6 import QtWidgets
+        from PySide6 import QtGui, QtWidgets
     except ImportError as error:  # pragma: no cover - covered by startup guard
         raise ApplicationNotReadyError(
             "PySide6 could not be imported; install the desktop dependencies "
@@ -109,10 +116,16 @@ def build_application(
             f"{resolved_paths.application_root}: {error}"
         ) from error
 
-    qt_application = QtWidgets.QApplication.instance()
+    qt_application: Any = QtWidgets.QApplication.instance()
     if qt_application is None:
         qt_arguments = [sys.argv[0], *(list(arguments) if arguments is not None else sys.argv[1:])]
         qt_application = QtWidgets.QApplication(qt_arguments)
+
+    icon_path = _application_icon_path()
+    if icon_path.is_file():
+        application_icon = QtGui.QIcon(str(icon_path))
+        if not application_icon.isNull():
+            qt_application.setWindowIcon(application_icon)
 
     created_scheduler: Any | None = None
     try:

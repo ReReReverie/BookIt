@@ -86,6 +86,10 @@ def test_spec_targets_live_entry_and_portable_collection() -> None:
     spec = _read(PACKAGING_ROOT / "pdf_to_epub_converter.spec")
 
     assert "source_root / \"pdf_to_epub_converter\" / \"app.py\"" in spec
+    assert (PROJECT_ROOT / "src/pdf_to_epub_converter/assets/app_icon.png").is_file()
+    assert (PACKAGING_ROOT / "app_icon.ico").is_file()
+    assert 'icon=str(executable_icon)' in spec
+    assert '"pdf_to_epub_converter/assets"' in spec
     assert "package-context launcher" in spec or "launcher" in spec
     assert "COLLECT(" in spec
     assert "console=False" in spec
