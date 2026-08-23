@@ -149,7 +149,12 @@ invokes `flush()`. The caller/UI owns the debounce timer and schedules that
 flush; `DraftAutosave` creates no timer or background thread. `cancel()` drops
 only the pending write. `load_snapshot()` never returns a draft. A draft-only
 project remains listable so a recovery UI can offer it. Source PDFs are not
-copied into this repository.
+copied into this repository. The desktop composition root deliberately does
+not offer that recovery path: `app.py` clears every repository-listed project
+before constructing the controller and again after normal scheduler shutdown,
+then leaves the controller's initial `UiState` on `IMPORT`. Repository and
+facade resume methods remain available for isolated integrations and tests,
+but are not called by the desktop launcher.
 
 ## UI and application responsibilities
 

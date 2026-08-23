@@ -36,8 +36,15 @@ from pdf_to_epub_converter.domain.models import (
 from pdf_to_epub_converter.epub.exporter import EpubExporter
 from pdf_to_epub_converter.epub.validator import EpubStructuralValidator
 from pdf_to_epub_converter.infrastructure.cancellation import CancellationTokenSource
+from pdf_to_epub_converter.infrastructure.paths import ApplicationPaths
 from pdf_to_epub_converter.persistence import LocalProjectRepository, fingerprint_source
-from pdf_to_epub_converter.ui.models import Classification, MetadataForm, ProgressEvent
+from pdf_to_epub_converter.ui.models import (
+    Classification,
+    MetadataForm,
+    ProgressEvent,
+    UiScreen,
+    UiState,
+)
 from pdf_to_epub_converter.ui.models import OperationStatus as UiStatus
 from pdf_to_epub_converter.ui.qt_compat import QtUnavailableError
 
@@ -414,6 +421,129 @@ def test_startup_dependency_guard_is_actionable(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(app, "require_qt", lambda: (_ for _ in ()).throw(QtUnavailableError()))
     with pytest.raises(app.ApplicationNotReadyError, match="PySide6"):
         app.build_application([])
+
+
+def test_clear_persisted_projects_removes_only_app_owned_session_state(tmp_path: Path) -> None:
+    from pdf_to_epub_converter.app import clear_persisted_projects
+
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    repository = LocalProjectRepository(projects)
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"source must survive")
+    output = tmp_path / "export.epub"
+    output.write_bytes(b"export must survive")
+
+    facade = ApplicationFacade(
+        repository,
+        FakeAnalyzer(),
+        EpubExporter(),
+        EpubStructuralValidator(),
+    )
+    # Seed the repository under test with both the committed snapshot and the
+    # incomplete draft shape used by older builds.
+    view = analyze(facade, source)
+    seeded_snapshot = repository.load_snapshot(view.project_id)
+    repository.save_draft(
+        ConversionProject(
+            project_id=view.project_id,
+            source_path=str(source),
+            source_fingerprint=fingerprint_source(source),
+            metadata=BookMetadata(title="stale session"),
+            analysis_complete=False,
+        ),
+        expected_revision=seeded_snapshot.revision,
+    )
+
+    assert repository.list_project_ids() == (view.project_id,)
+    assert clear_persisted_projects(repository) == (view.project_id,)
+    assert repository.list_project_ids() == ()
+    assert source.read_bytes() == b"source must survive"
+    assert output.read_bytes() == b"export must survive"
+
+
+def test_build_application_starts_fresh_for_two_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale project is never restored, even when a second session follows the first."""
+
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from pdf_to_epub_converter import app
+
+    class CloseOnlyScheduler:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self, *, wait: bool = True) -> None:
+            assert wait
+            self.closed = True
+
+    local_app_data = tmp_path / "localappdata"
+    local_app_data.mkdir()
+    paths = ApplicationPaths(local_app_data)
+    paths.ensure_directories()
+    repository = LocalProjectRepository(projects_root=paths.projects_dir)
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"source must survive both launches")
+    output = tmp_path / "export.epub"
+    output.write_bytes(b"export must survive both launches")
+
+    def seed_session() -> None:
+        facade = ApplicationFacade(
+            repository,
+            FakeAnalyzer(),
+            EpubExporter(),
+            EpubStructuralValidator(),
+        )
+        view = analyze(facade, source)
+        snapshot = repository.load_snapshot(view.project_id)
+        repository.save_draft(
+            ConversionProject(
+                project_id=view.project_id,
+                source_path=str(source),
+                source_fingerprint=fingerprint_source(source),
+                metadata=BookMetadata(title="legacy session"),
+                analysis_complete=False,
+            ),
+            expected_revision=snapshot.revision,
+        )
+
+    def launch() -> Any:
+        return app.build_application(
+            paths=paths,
+            repository=repository,
+            analyzer=FakeAnalyzer(),
+            exporter=EpubExporter(),
+            validator=EpubStructuralValidator(),
+            scheduler=CloseOnlyScheduler(),
+            opener=object(),
+        )
+
+    seed_session()
+    first = launch()
+    try:
+        assert first.controller.state == UiState()
+        assert first.controller.state.screen is UiScreen.IMPORT
+        assert repository.list_project_ids() == ()
+        repository.save_draft(ConversionProject(project_id="runtime-only"))
+        assert repository.list_project_ids() == ("runtime-only",)
+    finally:
+        first.window.close()
+        first.close()
+        assert repository.list_project_ids() == ()
+
+    seed_session()
+    second = launch()
+    try:
+        assert second.controller.state == UiState()
+        assert second.controller.state.screen is UiScreen.IMPORT
+        assert repository.list_project_ids() == ()
+        assert source.read_bytes() == b"source must survive both launches"
+        assert output.read_bytes() == b"export must survive both launches"
+    finally:
+        second.window.close()
+        second.close()
 
 
 def test_small_reportlab_pdf_reaches_real_analyzer_when_available(tmp_path: Path) -> None:

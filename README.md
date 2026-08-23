@@ -139,6 +139,11 @@ assets\<asset-id>\<sha256>.bin  immutable project-owned image bytes
 
 The application also reserves `%LOCALAPPDATA%\PDFToEPUBConverter\cache` and
 `%LOCALAPPDATA%\PDFToEPUBConverter\temp` for application-owned workspaces.
+The desktop application treats the `projects` tree as a transient session
+cache, not user history: it clears saved project directories at startup and
+after a normal close before returning to the Import workspace. This cleanup
+is scoped to BookIt's repository-owned manifests, drafts, and extracted
+assets; it never deletes the source PDF or the user-selected EPUB output.
 The EPUB is written to the user-selected output path. The source PDF remains
 at its selected location and is represented in project state by its path and
 fingerprint; the repository does not copy the source PDF.

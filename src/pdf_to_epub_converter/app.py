@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .domain.contracts import ProjectRepository
 from .infrastructure.external_open import open_file, open_folder
 from .infrastructure.paths import ApplicationPathError, ApplicationPaths
 from .persistence.filesystem import LocalProjectRepository
@@ -21,6 +22,22 @@ class ApplicationStartupError(RuntimeError):
 
 class ApplicationNotReadyError(ApplicationStartupError):
     """Compatibility name for the former non-runnable composition root."""
+
+
+def clear_persisted_projects(repository: ProjectRepository) -> tuple[str, ...]:
+    """Remove all saved conversion sessions owned by ``repository``.
+
+    The desktop workflow is intentionally single-use: project manifests,
+    drafts, and extracted assets are a transient session cache rather than a
+    history.  This helper only uses the repository boundary, so deletion is
+    scoped by the repository's own path and reparse-point safeguards.  Source
+    PDFs and exported EPUBs are never passed to this operation.
+    """
+
+    project_ids = tuple(repository.list_project_ids())
+    for project_id in project_ids:
+        repository.delete(project_id)
+    return project_ids
 
 
 @dataclass(slots=True)
@@ -48,9 +65,19 @@ class ApplicationRuntime:
         if self._closed:
             return
         self._closed = True
-        close = getattr(self.scheduler, "close", None)
-        if callable(close):
-            close(wait=True)
+        try:
+            close = getattr(self.scheduler, "close", None)
+            if callable(close):
+                close(wait=True)
+        finally:
+            try:
+                clear_persisted_projects(self.repository)
+            except Exception as error:  # noqa: BLE001 - report without masking shutdown
+                print(
+                    "PDF-to-EPUB Converter could not clear the transient session "
+                    f"cache on close: {error}",
+                    file=sys.stderr,
+                )
 
 
 class _ExternalOpener:
@@ -132,6 +159,14 @@ def build_application(
         if repository is None:
             repository = LocalProjectRepository(projects_root=resolved_paths.projects_dir)
 
+        try:
+            clear_persisted_projects(repository)
+        except Exception as error:
+            raise ApplicationStartupError(
+                "Could not clear the previous conversion session under "
+                f"{resolved_paths.projects_dir}: {error}"
+            ) from error
+
         if analyzer is None or exporter is None or validator is None:
             try:
                 from .analysis.pdf_analyzer import PdfProjectAnalyzer
@@ -160,9 +195,6 @@ def build_application(
 
         facade = ApplicationFacade(repository, analyzer, exporter, validator)
         controller = MainWindowController(facade, scheduler, opener=opener)
-        resumed = facade.resume_project()
-        if resumed is not None:
-            controller.restore_project(resumed)
         window = create_main_window(controller)
         window.show()
         return ApplicationRuntime(

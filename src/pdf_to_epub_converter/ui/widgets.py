@@ -23,7 +23,12 @@ if QT_AVAILABLE:
     _MISSING_THUMBNAIL = object()
 
     def _theme_colors() -> dict[str, str]:
-        """Return explicit semantic colors that remain legible in either Qt theme."""
+        """Return the warm editorial palette for the active Qt theme.
+
+        The application can inherit either a light or dark Windows palette.  The
+        UI still owns the semantic colors so that paper surfaces, warnings, and
+        disabled controls keep their contrast when the platform palette changes.
+        """
 
         application = QtWidgets.QApplication.instance()
         palette = application.palette() if application is not None else QtGui.QPalette()
@@ -32,40 +37,46 @@ if QT_AVAILABLE:
         is_dark = window.lightness() < 128 or base.lightness() < 128
         if is_dark:
             return {
-                "window": "#111827",
-                "surface": "#1f2937",
-                "alternate": "#273449",
-                "foreground": "#f3f4f6",
-                "secondary": "#b6c2d1",
-                "border": "#48566b",
-                "header_surface": "#374151",
-                "selection": "#3b6edb",
-                "selection_foreground": "#ffffff",
-                "disabled_surface": "#2d3748",
-                "disabled_foreground": "#aeb8c7",
-                "warning_surface": "#3b3020",
-                "warning_foreground": "#ffd58a",
-                "error_surface": "#3f2525",
-                "error_border": "#b96767",
-                "error_foreground": "#ffb4b4",
+                "window": "#171915",
+                "surface": "#252822",
+                "alternate": "#2d312a",
+                "foreground": "#f1ede5",
+                "secondary": "#bbc0b6",
+                "border": "#4a4e45",
+                "header_surface": "#353a31",
+                "selection": "#657565",
+                "selection_foreground": "#fffdf8",
+                "accent": "#d18a70",
+                "accent_hover": "#e0a18a",
+                "sage": "#9eaf9d",
+                "disabled_surface": "#30332f",
+                "disabled_foreground": "#a2a79d",
+                "warning_surface": "#403625",
+                "warning_foreground": "#f1cc82",
+                "error_surface": "#402827",
+                "error_border": "#b96e62",
+                "error_foreground": "#ffd1c8",
             }
         return {
-            "window": "#f5f7fb",
-            "surface": "#ffffff",
-            "alternate": "#f7f9fc",
-            "foreground": "#172033",
-            "secondary": "#526176",
-            "border": "#d2dae7",
-            "header_surface": "#e8edf5",
-            "selection": "#cfe0ff",
-            "selection_foreground": "#102a56",
-            "disabled_surface": "#eef1f6",
-            "disabled_foreground": "#5b6472",
-            "warning_surface": "#fff7e6",
-            "warning_foreground": "#7a4b00",
-            "error_surface": "#fff1f1",
-            "error_border": "#e9aaaa",
-            "error_foreground": "#8e2525",
+            "window": "#f4f0e8",
+            "surface": "#fffdf9",
+            "alternate": "#f8f4ec",
+            "foreground": "#272924",
+            "secondary": "#687067",
+            "border": "#ddd7cd",
+            "header_surface": "#eee7dc",
+            "selection": "#e6d6c5",
+            "selection_foreground": "#3f3128",
+            "accent": "#b7654a",
+            "accent_hover": "#9f4e3a",
+            "sage": "#718175",
+            "disabled_surface": "#ebe7df",
+            "disabled_foreground": "#5e625c",
+            "warning_surface": "#fff4dc",
+            "warning_foreground": "#775317",
+            "error_surface": "#fff0ed",
+            "error_border": "#d9a59a",
+            "error_foreground": "#8b3d31",
         }
 
     def _set_item_palette(widget: Any, colors: dict[str, str]) -> None:
@@ -171,14 +182,19 @@ if QT_AVAILABLE:
         def __init__(self, parent: Any = None) -> None:
             super().__init__(parent)
             self.setAcceptDrops(True)
+            self.setProperty("dragActive", False)
             self.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
             self.setObjectName("dropZone")
-            self.setMinimumHeight(230)
+            self.setMinimumHeight(248)
 
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(32, 32, 32, 32)
-            layout.setSpacing(10)
+            layout.setContentsMargins(40, 34, 40, 34)
+            layout.setSpacing(11)
             layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+
+            kicker = _make_label("PRIVATE · OFFLINE", object_name="dropKicker")
+            kicker.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(kicker)
 
             icon_label = QtWidgets.QLabel("PDF")
             icon_label.setObjectName("dropIcon")
@@ -191,7 +207,8 @@ if QT_AVAILABLE:
             layout.addWidget(self.title_label)
 
             self.detail_label = _make_label(
-                "or choose a file to start a private, offline analysis",
+                "Drop one file or browse your computer to begin.",
+                object_name="dropDetail",
             )
             self.detail_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(self.detail_label)
@@ -203,21 +220,35 @@ if QT_AVAILABLE:
             choose_button.clicked.connect(self.choose_requested.emit)
             layout.addWidget(choose_button, alignment=QtCore.Qt.AlignmentFlag.AlignCenter)
 
+        def _set_drag_active(self, active: bool) -> None:
+            self.setProperty("dragActive", active)
+            style = self.style()
+            style.unpolish(self)
+            style.polish(self)
+            self.update()
+
         def dragEnterEvent(self, event: Any) -> None:
             mime_data = event.mimeData()
             if mime_data.hasUrls():
+                self._set_drag_active(True)
                 event.acceptProposedAction()
             else:
                 event.ignore()
 
         def dragMoveEvent(self, event: Any) -> None:
             if event.mimeData().hasUrls():
+                self._set_drag_active(True)
                 event.acceptProposedAction()
             else:
                 event.ignore()
 
+        def dragLeaveEvent(self, event: Any) -> None:
+            self._set_drag_active(False)
+            event.accept()
+
         def dropEvent(self, event: Any) -> None:
             paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+            self._set_drag_active(False)
             event.acceptProposedAction()
             self.files_dropped.emit(paths)
 
@@ -230,14 +261,16 @@ if QT_AVAILABLE:
         def __init__(self, parent: Any = None) -> None:
             super().__init__(parent)
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(18, 18, 18, 18)
-            layout.setSpacing(14)
+            layout.setContentsMargins(26, 24, 26, 24)
+            layout.setSpacing(10)
 
-            heading = _make_label("Start with one PDF", object_name="pageHeading")
+            eyebrow = _make_label("STEP 01  /  IMPORT", object_name="sectionEyebrow")
+            layout.addWidget(eyebrow)
+            heading = _make_label("Open a PDF", object_name="pageHeading")
             layout.addWidget(heading)
             self.source_label = _make_label(
-                "Nothing is open. Your PDF stays on this computer.",
-                object_name="secondaryText",
+                "Nothing is open yet. Your source stays on this computer.",
+                object_name="pageIntro",
             )
             layout.addWidget(self.source_label)
 
@@ -276,10 +309,12 @@ if QT_AVAILABLE:
 
         def __init__(self, parent: Any = None) -> None:
             super().__init__("Book metadata", parent)
+            self.setObjectName("metadataCard")
             form = QtWidgets.QFormLayout(self)
             form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-            form.setHorizontalSpacing(16)
-            form.setVerticalSpacing(9)
+            form.setContentsMargins(18, 25, 18, 18)
+            form.setHorizontalSpacing(18)
+            form.setVerticalSpacing(11)
 
             self.title_edit = QtWidgets.QLineEdit()
             self.title_edit.setPlaceholderText("Book title")
@@ -358,11 +393,11 @@ if QT_AVAILABLE:
             self.page_index = page.page_index
             self.setObjectName("pageReviewRow")
             layout = QtWidgets.QHBoxLayout(self)
-            layout.setContentsMargins(10, 8, 10, 8)
-            layout.setSpacing(12)
+            layout.setContentsMargins(12, 10, 12, 10)
+            layout.setSpacing(14)
 
             thumbnail_label = QtWidgets.QLabel()
-            thumbnail_label.setFixedSize(76, 96)
+            thumbnail_label.setFixedSize(82, 104)
             thumbnail_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             thumbnail_label.setObjectName("thumbnail")
             if page.thumbnail is not None:
@@ -418,8 +453,10 @@ if QT_AVAILABLE:
             layout.addLayout(details_layout, stretch=1)
 
             classification_layout = QtWidgets.QVBoxLayout()
-            classification_layout.addWidget(_make_label("Use as", object_name="secondaryText"))
+            classification_layout.setSpacing(6)
+            classification_layout.addWidget(_make_label("CONVERT AS", object_name="fieldCaption"))
             classification_combo = QtWidgets.QComboBox()
+            classification_combo.setObjectName("classificationControl")
             classification_combo.setAccessibleName(f"Classification for page {page.page_index + 1}")
             classification_combo.setToolTip("Choose how this page should be converted")
             for classification in Classification:
@@ -447,21 +484,23 @@ if QT_AVAILABLE:
             self._rendered_metadata: MetadataForm | None = None
             self._rendered_page_count: int | None = None
             self._rendered_pages: tuple[PageReviewItem, ...] | None = None
-            self._rendered_warnings: tuple[Any, ...] | None = None
             self._thumbnail_cache: dict[bytes, Any] = {}
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(18, 18, 18, 18)
-            layout.setSpacing(12)
+            layout.setContentsMargins(26, 24, 26, 24)
+            layout.setSpacing(10)
 
-            heading = _make_label("Review pages", object_name="pageHeading")
+            layout.addWidget(_make_label("STEP 02  /  REVIEW", object_name="sectionEyebrow"))
+            heading = _make_label("Review the book", object_name="pageHeading")
             layout.addWidget(heading)
             layout.addWidget(
                 _make_label(
-                    "Confirm the detected content shape before building chapters. "
+                    "Tune metadata and page modes before shaping the table of contents. "
                     "Pages without text are called out explicitly.",
-                    object_name="secondaryText",
+                    object_name="pageIntro",
                 )
             )
+            self.summary_label = _make_label("No pages analyzed yet", object_name="summaryText")
+            layout.addWidget(self.summary_label)
 
             self.metadata_editor = MetadataEditor(self)
             self.metadata_editor.metadata_changed.connect(self.metadata_changed.emit)
@@ -475,23 +514,43 @@ if QT_AVAILABLE:
             self.page_list.setAccessibleName("Analyzed page list")
             splitter.addWidget(self.page_list)
 
-            warning_panel = QtWidgets.QGroupBox("Warnings")
-            warning_layout = QtWidgets.QVBoxLayout(warning_panel)
-            self.warning_list = QtWidgets.QListWidget()
-            self.warning_list.setObjectName("reviewWarnings")
-            self.warning_list.setAccessibleName("Project warnings")
-            warning_layout.addWidget(self.warning_list)
-            splitter.addWidget(warning_panel)
+            self.next_step_card = QtWidgets.QFrame()
+            self.next_step_card.setObjectName("nextStepCard")
+            self.next_step_card.setFrameShape(QtWidgets.QFrame.Shape.StyledPanel)
+            next_step_layout = QtWidgets.QVBoxLayout(self.next_step_card)
+            next_step_layout.setContentsMargins(16, 18, 16, 16)
+            next_step_layout.setSpacing(9)
+            next_step_layout.addWidget(_make_label("NEXT STEP", object_name="fieldCaption"))
+            next_step_layout.addWidget(
+                _make_label("Build chapters", object_name="nextStepTitle")
+            )
+            next_step_layout.addWidget(
+                _make_label(
+                    "Turn reviewed pages into a clear reading order.",
+                    object_name="secondaryText",
+                )
+            )
+            self.next_step_summary = _make_label(
+                "No warnings outstanding. Ready to build chapters.",
+                object_name="nextStepSummary",
+            )
+            next_step_layout.addWidget(self.next_step_summary)
+            next_step_layout.addStretch(1)
+            self.chapters_button = QtWidgets.QPushButton("Build chapters")
+            self.chapters_button.setObjectName("primaryButton")
+            self.chapters_button.setAccessibleName("Build chapters")
+            self.chapters_button.setToolTip("Open the chapter editor")
+            self.chapters_button.clicked.connect(self.chapters_requested.emit)
+            next_step_layout.addWidget(self.chapters_button)
+            splitter.addWidget(self.next_step_card)
             splitter.setStretchFactor(0, 3)
             splitter.setStretchFactor(1, 1)
+            splitter.setCollapsible(0, False)
+            splitter.setCollapsible(1, False)
             layout.addWidget(splitter, stretch=1)
 
             actions = QtWidgets.QHBoxLayout()
             actions.addStretch(1)
-            chapters_button = QtWidgets.QPushButton("Edit chapters")
-            chapters_button.setToolTip("Open the chapter editor")
-            chapters_button.clicked.connect(self.chapters_requested.emit)
-            actions.addWidget(chapters_button)
             preview_button = QtWidgets.QPushButton("Preview export")
             preview_button.setObjectName("primaryButton")
             preview_button.setToolTip("Review the EPUB structure and choose an output path")
@@ -508,6 +567,23 @@ if QT_AVAILABLE:
                 self.metadata_editor.set_form(state.metadata, page_count)
                 self._rendered_metadata = state.metadata
                 self._rendered_page_count = page_count
+
+            warning_count = len(state.warnings)
+            summary = f"{page_count:,} pages analyzed"
+            if warning_count:
+                summary += f"  ·  {warning_count} warning{'s' if warning_count != 1 else ''} to review"
+            else:
+                summary += "  ·  No warnings"
+            if self.summary_label.text() != summary:
+                self.summary_label.setText(summary)
+            next_step_summary = (
+                f"{warning_count} warning{'s' if warning_count != 1 else ''} noted above. "
+                "Review inline details before continuing."
+                if warning_count
+                else "No warnings outstanding. Ready to build chapters."
+            )
+            if self.next_step_summary.text() != next_step_summary:
+                self.next_step_summary.setText(next_step_summary)
 
             if self._rendered_pages is not state.pages and self._rendered_pages != state.pages:
                 selected_page = self.page_list.currentRow()
@@ -529,32 +605,6 @@ if QT_AVAILABLE:
                     self.page_list.setUpdatesEnabled(True)
                 self._rendered_pages = state.pages
 
-            if (
-                self._rendered_warnings is not state.warnings
-                and self._rendered_warnings != state.warnings
-            ):
-                selected_warning = self.warning_list.currentRow()
-                self.warning_list.setUpdatesEnabled(False)
-                signals_blocked = self.warning_list.blockSignals(True)
-                try:
-                    self.warning_list.clear()
-                    if not state.warnings:
-                        self.warning_list.addItem("No warnings for this project.")
-                    else:
-                        for warning in state.warnings:
-                            location = (
-                                f"Page {warning.page_index + 1}: "
-                                if warning.page_index is not None
-                                else ""
-                            )
-                            self.warning_list.addItem(f"{location}{warning.message}")
-                    if 0 <= selected_warning < self.warning_list.count():
-                        self.warning_list.setCurrentRow(selected_warning)
-                finally:
-                    self.warning_list.blockSignals(signals_blocked)
-                    self.warning_list.setUpdatesEnabled(True)
-                self._rendered_warnings = state.warnings
-
     class ChapterPage(QtWidgets.QWidget):  # type: ignore[misc]
         """Chapter add/remove/rename/reorder and start assignment editor."""
 
@@ -571,15 +621,16 @@ if QT_AVAILABLE:
             self._page_count = 0
             self._chapters: tuple[ChapterView, ...] = ()
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(18, 18, 18, 18)
-            layout.setSpacing(12)
+            layout.setContentsMargins(26, 24, 26, 24)
+            layout.setSpacing(10)
 
-            layout.addWidget(_make_label("Chapters", object_name="pageHeading"))
+            layout.addWidget(_make_label("STEP 03  /  CHAPTERS", object_name="sectionEyebrow"))
+            layout.addWidget(_make_label("Shape the reading order", object_name="pageHeading"))
             layout.addWidget(
                 _make_label(
-                    "Create an ordered table of contents. Start pages are zero-based internally "
-                    "and displayed as reader-friendly page numbers.",
-                    object_name="secondaryText",
+                    "Create an ordered table of contents. Reader-friendly page numbers are shown "
+                    "here even though the export model stays zero-based.",
+                    object_name="pageIntro",
                 )
             )
 
@@ -608,20 +659,26 @@ if QT_AVAILABLE:
             layout.addWidget(self.table, stretch=1)
 
             controls = QtWidgets.QHBoxLayout()
+            controls.setSpacing(8)
+            controls.setObjectName("chapterToolbar")
             add_button = QtWidgets.QPushButton("Add chapter")
+            add_button.setObjectName("primaryButton")
             add_button.setToolTip("Add a new chapter covering the selected page range")
             add_button.clicked.connect(self._add_chapter)
             controls.addWidget(add_button)
             remove_button = QtWidgets.QPushButton("Remove")
+            remove_button.setObjectName("secondaryButton")
             remove_button.setToolTip("Remove the selected chapter")
             remove_button.clicked.connect(self._remove_chapter)
             controls.addWidget(remove_button)
             controls.addStretch(1)
             up_button = QtWidgets.QPushButton("Move up")
+            up_button.setObjectName("secondaryButton")
             up_button.setToolTip("Move the selected chapter earlier in the table of contents")
             up_button.clicked.connect(lambda: self._move_selected(-1))
             controls.addWidget(up_button)
             down_button = QtWidgets.QPushButton("Move down")
+            down_button.setObjectName("secondaryButton")
             down_button.setToolTip("Move the selected chapter later in the table of contents")
             down_button.clicked.connect(lambda: self._move_selected(1))
             controls.addWidget(down_button)
@@ -799,19 +856,22 @@ if QT_AVAILABLE:
             self._rendered_output_path: str | None = None
             self._rendered_controls: tuple[bool, bool, bool, bool] | None = None
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(18, 18, 18, 18)
-            layout.setSpacing(12)
+            layout.setContentsMargins(26, 24, 26, 24)
+            layout.setSpacing(10)
+            layout.addWidget(_make_label("STEP 04  /  EXPORT", object_name="sectionEyebrow"))
             layout.addWidget(_make_label("Preview and export", object_name="pageHeading"))
             layout.addWidget(
                 _make_label(
                     "Review the package members and validation findings before saving the EPUB.",
-                    object_name="secondaryText",
+                    object_name="pageIntro",
                 )
             )
 
             content_splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
             structure_group = QtWidgets.QGroupBox("EPUB structure")
+            structure_group.setObjectName("paperCard")
             structure_layout = QtWidgets.QVBoxLayout(structure_group)
+            structure_layout.setContentsMargins(14, 25, 14, 14)
             self.structure_list = QtWidgets.QTreeWidget()
             self.structure_list.setObjectName("structureList")
             self.structure_list.setHeaderLabels(["Member", "Type"])
@@ -825,7 +885,9 @@ if QT_AVAILABLE:
             findings_layout = QtWidgets.QVBoxLayout(findings_panel)
             findings_layout.setContentsMargins(0, 0, 0, 0)
             validation_group = QtWidgets.QGroupBox("Validation results")
+            validation_group.setObjectName("paperCard")
             validation_layout = QtWidgets.QVBoxLayout(validation_group)
+            validation_layout.setContentsMargins(14, 25, 14, 14)
             self.validation_list = QtWidgets.QListWidget()
             self.validation_list.setObjectName("validationList")
             self.validation_list.setAlternatingRowColors(True)
@@ -833,7 +895,9 @@ if QT_AVAILABLE:
             validation_layout.addWidget(self.validation_list)
             findings_layout.addWidget(validation_group)
             warning_group = QtWidgets.QGroupBox("Conversion warnings")
+            warning_group.setObjectName("warningCard")
             warning_layout = QtWidgets.QVBoxLayout(warning_group)
+            warning_layout.setContentsMargins(14, 25, 14, 14)
             self.warning_list = QtWidgets.QListWidget()
             self.warning_list.setObjectName("previewWarnings")
             self.warning_list.setAlternatingRowColors(True)
@@ -846,7 +910,9 @@ if QT_AVAILABLE:
             layout.addWidget(content_splitter, stretch=1)
 
             destination_group = QtWidgets.QGroupBox("Output location")
+            destination_group.setObjectName("paperCard")
             destination_layout = QtWidgets.QHBoxLayout(destination_group)
+            destination_layout.setContentsMargins(14, 25, 14, 14)
             self.output_edit = QtWidgets.QLineEdit()
             self.output_edit.setPlaceholderText("Choose an .epub destination")
             self.output_edit.setAccessibleName("EPUB output location")
@@ -854,6 +920,7 @@ if QT_AVAILABLE:
             self.output_edit.editingFinished.connect(self._typed_output_finished)
             destination_layout.addWidget(self.output_edit, stretch=1)
             browse_button = QtWidgets.QPushButton("Browse…")
+            browse_button.setObjectName("secondaryButton")
             browse_button.setToolTip("Choose where to save the EPUB")
             browse_button.clicked.connect(self._browse_output)
             destination_layout.addWidget(browse_button)
@@ -869,10 +936,12 @@ if QT_AVAILABLE:
             )
             actions.addWidget(self.export_button)
             self.open_file_button = QtWidgets.QPushButton("Open EPUB")
+            self.open_file_button.setObjectName("secondaryButton")
             self.open_file_button.setToolTip("Open the completed EPUB")
             self.open_file_button.clicked.connect(self.open_file_requested.emit)
             actions.addWidget(self.open_file_button)
             self.open_folder_button = QtWidgets.QPushButton("Open folder")
+            self.open_folder_button.setObjectName("secondaryButton")
             self.open_folder_button.setToolTip("Open the folder containing the completed EPUB")
             self.open_folder_button.clicked.connect(self.open_folder_requested.emit)
             actions.addWidget(self.open_folder_button)
@@ -1064,13 +1133,21 @@ if QT_AVAILABLE:
         def __init__(self, parent: Any = None) -> None:
             super().__init__(parent)
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(18, 18, 18, 18)
-            layout.setSpacing(14)
-            layout.addWidget(_make_label("Working offline", object_name="pageHeading"))
+            layout.setContentsMargins(26, 24, 26, 24)
+            layout.setSpacing(10)
+            layout.addWidget(_make_label("WORKING OFFLINE", object_name="sectionEyebrow"))
+            layout.addWidget(_make_label("Preparing your EPUB", object_name="pageHeading"))
+            layout.addWidget(
+                _make_label(
+                    "PDF work runs away from the interface. You can cancel between safe steps.",
+                    object_name="pageIntro",
+                )
+            )
             self.status_label = _make_label("Preparing…")
             self.status_label.setObjectName("operationStatus")
             layout.addWidget(self.status_label)
             self.progress_bar = QtWidgets.QProgressBar()
+            self.progress_bar.setObjectName("operationProgress")
             self.progress_bar.setAccessibleName("Operation progress")
             self.progress_bar.setTextVisible(True)
             layout.addWidget(self.progress_bar)
@@ -1078,6 +1155,7 @@ if QT_AVAILABLE:
             layout.addWidget(self.page_label)
             layout.addStretch(1)
             self.cancel_button = QtWidgets.QPushButton("Cancel")
+            self.cancel_button.setObjectName("secondaryButton")
             self.cancel_button.setToolTip("Request cooperative cancellation")
             self.cancel_button.clicked.connect(self.cancel_requested.emit)
             layout.addWidget(self.cancel_button, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
@@ -1115,8 +1193,8 @@ if QT_AVAILABLE:
             self._has_rendered_error = False
             self._rendered_error: Any = None
             self._unsubscribe = controller.subscribe(self._render)
-            self.setWindowTitle("PDF to EPUB Converter")
-            self.setMinimumSize(1120, 740)
+            self.setWindowTitle("BookIT · PDF to EPUB Converter")
+            self.setMinimumSize(980, 680)
             self.resize(1280, 820)
             self._build_ui()
             self._install_shortcuts()
@@ -1129,54 +1207,45 @@ if QT_AVAILABLE:
             root_layout.setContentsMargins(0, 0, 0, 0)
             root_layout.setSpacing(0)
 
-            header = QtWidgets.QFrame()
-            header.setObjectName("header")
-            header_layout = QtWidgets.QVBoxLayout(header)
-            header_layout.setContentsMargins(22, 18, 22, 12)
-            header_layout.setSpacing(8)
-            top_row = QtWidgets.QHBoxLayout()
-            title = _make_label("PDF to EPUB Converter", object_name="appTitle")
-            top_row.addWidget(title)
-            top_row.addStretch(1)
-            self.source_status = _make_label("No PDF open", object_name="secondaryText")
-            top_row.addWidget(self.source_status)
-            self.autosave_status = _make_label("", object_name="autosaveStatus")
-            top_row.addWidget(self.autosave_status)
-            import_button = QtWidgets.QPushButton("Import PDF")
-            import_button.setObjectName("primaryButton")
-            import_button.setAccessibleName("Import PDF")
-            import_button.setToolTip("Choose a PDF to analyze (Ctrl+O)")
-            import_button.clicked.connect(self._choose_pdf)
-            top_row.addWidget(import_button)
-            header_layout.addLayout(top_row)
-
             self.error_banner = QtWidgets.QFrame()
             self.error_banner.setObjectName("errorBanner")
             self.error_layout = QtWidgets.QHBoxLayout(self.error_banner)
             self.error_layout.setContentsMargins(10, 8, 10, 8)
             self.error_banner.hide()
-            header_layout.addWidget(self.error_banner)
-            root_layout.addWidget(header)
+            root_layout.addWidget(self.error_banner)
 
             body = QtWidgets.QHBoxLayout()
-            body.setContentsMargins(14, 14, 14, 14)
-            body.setSpacing(14)
+            body.setContentsMargins(20, 18, 20, 18)
+            body.setSpacing(18)
+            navigation_panel = QtWidgets.QFrame()
+            navigation_panel.setObjectName("navigationPanel")
+            navigation_layout = QtWidgets.QVBoxLayout(navigation_panel)
+            navigation_layout.setContentsMargins(12, 16, 12, 12)
+            navigation_layout.setSpacing(8)
+            navigation_layout.addWidget(_make_label("WORKFLOW", object_name="navKicker"))
             self.navigation = QtWidgets.QListWidget()
             self.navigation.setObjectName("navigation")
-            self.navigation.setFixedWidth(174)
+            self.navigation.setFixedWidth(190)
+            self.navigation.setSpacing(3)
+            self.navigation.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            self.navigation.setHorizontalScrollBarPolicy(
+                QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
             self.navigation.setAccessibleName("Workspace navigation")
             for label, screen in (
-                ("1  Import", UiScreen.IMPORT),
-                ("2  Review", UiScreen.REVIEW),
-                ("3  Chapters", UiScreen.CHAPTERS),
-                ("4  Preview & Export", UiScreen.PREVIEW),
-                ("  Progress", UiScreen.PROGRESS),
+                ("01  Import PDF", UiScreen.IMPORT),
+                ("02  Review & refine", UiScreen.REVIEW),
+                ("03  Build chapters", UiScreen.CHAPTERS),
+                ("04  Preview & export", UiScreen.PREVIEW),
+                ("··  Working", UiScreen.PROGRESS),
             ):
                 item = QtWidgets.QListWidgetItem(label)
                 item.setData(QtCore.Qt.ItemDataRole.UserRole, screen.value)
                 self.navigation.addItem(item)
             self.navigation.currentRowChanged.connect(self._navigation_changed)
-            body.addWidget(self.navigation)
+            navigation_layout.addWidget(self.navigation)
+            navigation_layout.addStretch(1)
+            body.addWidget(navigation_panel)
 
             self.stack = QtWidgets.QStackedWidget()
             self.import_page = ImportPage()
@@ -1200,15 +1269,15 @@ if QT_AVAILABLE:
             footer = QtWidgets.QFrame()
             footer.setObjectName("footer")
             footer_layout = QtWidgets.QHBoxLayout(footer)
-            footer_layout.setContentsMargins(22, 8, 22, 8)
+            footer_layout.setContentsMargins(28, 9, 28, 9)
             self.footer_status = _make_label(
                 "Offline mode · no account or network required",
-                object_name="secondaryText",
+                object_name="footerStatus",
             )
             footer_layout.addWidget(self.footer_status)
             footer_layout.addStretch(1)
             footer_layout.addWidget(
-                _make_label("Ctrl+O Import  ·  Esc Cancel", object_name="secondaryText")
+                _make_label("Ctrl+O  Import  ·  Esc  Cancel", object_name="footerHint")
             )
             root_layout.addWidget(footer)
             self.setCentralWidget(central)
@@ -1241,40 +1310,221 @@ if QT_AVAILABLE:
             colors = _theme_colors()
             self.setStyleSheet(
                 f"""
-                QMainWindow {{ background: {colors["window"]}; color: {colors["foreground"]}; }}
-                #header {{ background: {colors["surface"]}; border-bottom: 1px solid {colors["border"]}; }}
-                #footer {{ background: {colors["surface"]}; border-top: 1px solid {colors["border"]}; }}
-                #appTitle {{ color: {colors["foreground"]}; font-size: 19px; font-weight: 700; }}
-                #pageHeading {{ color: {colors["foreground"]}; font-size: 22px; font-weight: 700; }}
-                #secondaryText {{ color: {colors["secondary"]}; }}
-                #autosaveStatus {{ color: {colors["secondary"]}; padding-right: 8px; }}
-                #navigation {{ background: {colors["surface"]}; border: 1px solid {colors["border"]}; border-radius: 8px; padding: 5px; }}
-                #navigation::item {{ padding: 12px 9px; border-radius: 5px; color: {colors["foreground"]}; }}
-                #navigation::item:selected {{ background: {colors["selection"]}; color: {colors["selection_foreground"]}; font-weight: 600; }}
-                #navigation::item:disabled {{ color: {colors["disabled_foreground"]}; background: {colors["disabled_surface"]}; }}
-                #dropZone {{ background: {colors["surface"]}; border: 2px dashed {colors["border"]}; border-radius: 12px; }}
-                #dropIcon {{ color: {colors["selection_foreground"]}; font-size: 20px; font-weight: 700; }}
-                #dropTitle {{ color: {colors["foreground"]}; font-size: 18px; font-weight: 600; }}
-                #pageReviewRow {{ background: {colors["surface"]}; border: 1px solid {colors["border"]}; border-radius: 7px; }}
-                #thumbnail {{ background: {colors["alternate"]}; color: {colors["secondary"]}; border-radius: 4px; }}
-                #rowTitle {{ color: {colors["foreground"]}; font-weight: 600; }}
-                #warningText {{ color: {colors["warning_foreground"]}; }}
-                #operationStatus {{ color: {colors["foreground"]}; font-size: 16px; font-weight: 600; }}
-                #errorBanner {{ background: {colors["error_surface"]}; border: 1px solid {colors["error_border"]}; border-radius: 6px; }}
-                #errorBanner QLabel {{ color: {colors["error_foreground"]}; }}
-                #primaryButton {{ background: #2f5fd0; color: #ffffff; border: 0; padding: 8px 15px; border-radius: 5px; }}
-                #primaryButton:hover {{ background: #244eaf; }}
-                QPushButton {{ min-height: 30px; padding: 5px 11px; }}
-                QLineEdit, QComboBox {{ background: {colors["surface"]}; color: {colors["foreground"]}; }}
-                QTableWidget, QListWidget, QTreeWidget {{
-                    background-color: {colors["surface"]};
+                QMainWindow, QWidget {{
+                    background: {colors["window"]};
                     color: {colors["foreground"]};
-                    alternate-background-color: {colors["alternate"]};
+                    font-family: "Segoe UI", "Arial", "Tahoma", sans-serif;
+                    font-size: 13px;
+                }}
+                #footer {{
+                    background: {colors["surface"]};
+                    border-top: 1px solid {colors["border"]};
+                }}
+                #sectionEyebrow, #navKicker, #dropKicker, #fieldCaption {{
+                    color: {colors["accent"]};
+                    font-size: 10px;
+                    font-weight: 700;
+                }}
+                #pageHeading {{
+                    background: transparent;
+                    color: {colors["foreground"]};
+                    font-family: "Georgia", "Times New Roman", serif;
+                    font-size: 27px;
+                    font-weight: 600;
+                }}
+                #pageIntro, #secondaryText, #footerStatus, #footerHint, #dropDetail {{
+                    color: {colors["secondary"]};
+                }}
+                #summaryText {{ color: {colors["sage"]}; font-weight: 600; }}
+                #nextStepCard {{
+                    background: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 10px;
+                }}
+                #nextStepTitle {{
+                    color: {colors["foreground"]};
+                    font-family: "Georgia", "Times New Roman", serif;
+                    font-size: 20px;
+                    font-weight: 600;
+                }}
+                #nextStepSummary {{
+                    color: {colors["secondary"]};
+                    line-height: 1.35;
+                }}
+                #navigationPanel {{
+                    background: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 12px;
+                }}
+                #navKicker {{ color: {colors["secondary"]}; padding: 0 4px; }}
+                #navigation {{ background: transparent; border: 0; padding: 0; }}
+                #navigation::item {{
+                    background: transparent;
+                    border-left: 3px solid transparent;
+                    border-radius: 7px;
+                    color: {colors["secondary"]};
+                    margin: 1px 0;
+                    padding: 11px 9px;
+                }}
+                #navigation::item:hover:!selected {{
+                    background: {colors["alternate"]};
+                    color: {colors["foreground"]};
+                }}
+                #navigation::item:selected {{
+                    background: {colors["selection"]};
+                    border-left: 3px solid {colors["accent"]};
+                    color: {colors["selection_foreground"]};
+                    font-weight: 700;
+                }}
+                #navigation::item:disabled {{
+                    background: transparent;
+                    color: {colors["disabled_foreground"]};
+                }}
+                #dropZone {{
+                    background: {colors["surface"]};
+                    border: 1px dashed {colors["border"]};
+                    border-radius: 14px;
+                    margin-top: 8px;
+                }}
+                #dropZone:hover {{ background: {colors["alternate"]}; }}
+                #dropZone[dragActive="true"] {{
+                    background: {colors["selection"]};
+                    border: 2px solid {colors["accent"]};
+                }}
+                #dropIcon {{
+                    background: {colors["accent"]};
+                    border-radius: 22px;
+                    color: #fffdf9;
+                    font-size: 14px;
+                    font-weight: 700;
+                    min-width: 58px;
+                    padding: 12px 0;
+                }}
+                #dropTitle {{
+                    color: {colors["foreground"]};
+                    font-family: "Georgia", "Times New Roman";
+                    font-size: 20px;
+                    font-weight: 600;
+                }}
+                #dropDetail {{ font-size: 13px; }}
+                #pageReviewRow {{
+                    background: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 9px;
+                }}
+                #thumbnail {{
+                    background: {colors["alternate"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 5px;
+                    color: {colors["secondary"]};
+                }}
+                #rowTitle {{ color: {colors["foreground"]}; font-weight: 700; }}
+                #warningText {{ color: {colors["warning_foreground"]}; }}
+                #operationStatus {{
+                    color: {colors["foreground"]};
+                    font-size: 17px;
+                    font-weight: 600;
+                    padding-top: 14px;
+                }}
+                #errorBanner {{
+                    background: {colors["error_surface"]};
+                    border: 1px solid {colors["error_border"]};
+                    border-radius: 8px;
+                }}
+                #errorBanner QLabel {{ color: {colors["error_foreground"]}; }}
+                QPushButton {{
+                    background: {colors["alternate"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 7px;
+                    color: {colors["foreground"]};
+                    min-height: 30px;
+                    padding: 7px 13px;
+                }}
+                QPushButton:hover {{
+                    background: {colors["header_surface"]};
+                    border-color: {colors["sage"]};
+                }}
+                QPushButton:pressed {{
+                    background: {colors["selection"]};
+                    border-color: {colors["accent"]};
+                }}
+                QPushButton:focus, QLineEdit:focus, QComboBox:focus {{
+                    border: 2px solid {colors["accent"]};
+                }}
+                QPushButton:disabled {{
+                    background: {colors["disabled_surface"]};
+                    border-color: {colors["border"]};
+                    color: {colors["disabled_foreground"]};
+                }}
+                #primaryButton {{
+                    background: {colors["accent"]};
+                    border: 1px solid {colors["accent"]};
+                    color: #fffdf9;
+                    font-weight: 700;
+                }}
+                #primaryButton:hover {{
+                    background: {colors["accent_hover"]};
+                    border-color: {colors["accent_hover"]};
+                }}
+                #primaryButton:pressed {{ background: {colors["accent_hover"]}; }}
+                #primaryButton:disabled {{
+                    background: {colors["disabled_surface"]};
+                    border-color: {colors["border"]};
+                    color: {colors["disabled_foreground"]};
+                }}
+                #secondaryButton {{ background: {colors["surface"]}; }}
+                QLineEdit, QComboBox {{
+                    background: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 7px;
+                    color: {colors["foreground"]};
+                    min-height: 18px;
+                    padding: 7px 9px;
                     selection-background-color: {colors["selection"]};
                     selection-color: {colors["selection_foreground"]};
-                    border: 1px solid {colors["border"]};
                 }}
-                QTableWidget::item, QListWidget::item, QTreeWidget::item {{ color: {colors["foreground"]}; }}
+                QComboBox::drop-down {{
+                    border: 0;
+                    width: 26px;
+                }}
+                QGroupBox {{
+                    background: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 10px;
+                    color: {colors["foreground"]};
+                    font-weight: 700;
+                    margin-top: 9px;
+                    padding-top: 12px;
+                }}
+                QGroupBox::title {{
+                    background: {colors["surface"]};
+                    left: 12px;
+                    padding: 0 7px;
+                    subcontrol-origin: margin;
+                    subcontrol-position: top left;
+                }}
+                #paperCard, #metadataCard {{ background: {colors["surface"]}; }}
+                #warningCard {{
+                    background: {colors["warning_surface"]};
+                    border-color: {colors["border"]};
+                }}
+                #warningCard::title {{ background: {colors["warning_surface"]}; }}
+                QTableWidget, QListWidget, QTreeWidget {{
+                    background-color: {colors["surface"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 8px;
+                    color: {colors["foreground"]};
+                    outline: 0;
+                    padding: 4px;
+                    selection-background-color: {colors["selection"]};
+                    selection-color: {colors["selection_foreground"]};
+                    alternate-background-color: {colors["alternate"]};
+                }}
+                #pageList {{ background: transparent; border: 0; padding: 0; }}
+                QTableWidget::item, QListWidget::item, QTreeWidget::item {{
+                    color: {colors["foreground"]};
+                    padding: 5px 7px;
+                }}
                 QTableWidget::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
                     background-color: {colors["selection"]};
                     color: {colors["selection_foreground"]};
@@ -1289,34 +1539,58 @@ if QT_AVAILABLE:
                 }}
                 QHeaderView::section {{
                     background-color: {colors["header_surface"]};
-                    color: {colors["foreground"]};
                     border: 0;
                     border-bottom: 1px solid {colors["border"]};
-                    padding: 6px;
-                    font-weight: 600;
+                    color: {colors["foreground"]};
+                    font-weight: 700;
+                    padding: 8px;
                 }}
                 QHeaderView::section:disabled {{
                     background-color: {colors["disabled_surface"]};
                     color: {colors["disabled_foreground"]};
                 }}
-                #reviewWarnings, #previewWarnings {{
+                #previewWarnings {{
                     background-color: {colors["warning_surface"]};
                     color: {colors["warning_foreground"]};
                 }}
-                #reviewWarnings::item, #previewWarnings::item {{ color: {colors["warning_foreground"]}; }}
-                #reviewWarnings::item:selected, #previewWarnings::item:selected {{
+                #previewWarnings::item {{ color: {colors["warning_foreground"]}; }}
+                #previewWarnings::item:selected {{
                     background-color: {colors["selection"]};
                     color: {colors["selection_foreground"]};
                 }}
-                #validationList {{ color: {colors["foreground"]}; }}
-                #validationList::item {{ color: {colors["foreground"]}; }}
-                QGroupBox {{ font-weight: 600; color: {colors["foreground"]}; }}
+                #validationList, #validationList::item {{ color: {colors["foreground"]}; }}
+                QSplitter::handle {{ background: {colors["border"]}; width: 1px; }}
+                QProgressBar {{
+                    background: {colors["alternate"]};
+                    border: 1px solid {colors["border"]};
+                    border-radius: 6px;
+                    color: {colors["foreground"]};
+                    min-height: 12px;
+                    text-align: center;
+                }}
+                QProgressBar::chunk {{ background: {colors["accent"]}; border-radius: 5px; }}
+                QToolTip {{
+                    background: {colors["foreground"]};
+                    border: 1px solid {colors["foreground"]};
+                    color: {colors["surface"]};
+                    padding: 5px 7px;
+                }}
+                QScrollBar:vertical {{
+                    background: transparent;
+                    margin: 3px;
+                    width: 10px;
+                }}
+                QScrollBar::handle:vertical {{
+                    background: {colors["border"]};
+                    border-radius: 5px;
+                    min-height: 26px;
+                }}
+                QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
                 """
             )
             item_widgets = (
                 self.navigation,
                 self.review_page.page_list,
-                self.review_page.warning_list,
                 self.chapter_page.table,
                 self.preview_page.structure_list,
                 self.preview_page.validation_list,
@@ -1427,23 +1701,6 @@ if QT_AVAILABLE:
             elif screen is UiScreen.PROGRESS:
                 self.progress_page.refresh(state.progress, state.busy)
 
-            if state.project is None:
-                source_text = "No PDF open"
-            else:
-                source_text = f"PDF: {state.project.source_path}"
-            if self.source_status.text() != source_text:
-                self.source_status.setText(source_text)
-            autosave_labels = {
-                AutosaveState.NOT_APPLICABLE: "",
-                AutosaveState.CLEAN: "Draft saved",
-                AutosaveState.SCHEDULED: "Draft save pending",
-                AutosaveState.SAVING: "Saving draft…",
-                AutosaveState.SAVED: "Draft saved",
-                AutosaveState.FAILED: "Draft save failed",
-            }
-            autosave_text = autosave_labels[state.autosave]
-            if self.autosave_status.text() != autosave_text:
-                self.autosave_status.setText(autosave_text)
             if (
                 state.autosave is AutosaveState.SCHEDULED
                 and not state.busy
@@ -1471,6 +1728,7 @@ if QT_AVAILABLE:
             self.navigation.blockSignals(True)
             self.navigation.setCurrentRow(navigation_index)
             self.navigation.blockSignals(False)
+            self._refresh_navigation_labels(state, screen)
             for row in (1, 2, 3):
                 item = self.navigation.item(row)
                 if item is not None:
@@ -1543,6 +1801,37 @@ if QT_AVAILABLE:
                     "Draft save failed",
                     "The current draft could not be saved. Retry autosave before closing.",
                 )
+
+        def _refresh_navigation_labels(self, state: UiState, screen: UiScreen) -> None:
+            """Show a compact active/completed state in the workflow rail."""
+
+            labels = (
+                "Import PDF",
+                "Review & refine",
+                "Build chapters",
+                "Preview & export",
+                "Working",
+            )
+            step_by_screen = {
+                UiScreen.IMPORT: 0,
+                UiScreen.REVIEW: 1,
+                UiScreen.CHAPTERS: 2,
+                UiScreen.PREVIEW: 3,
+                UiScreen.COMPLETED: 3,
+                UiScreen.PROGRESS: 4,
+            }
+            active_step = step_by_screen[screen]
+            for row, label in enumerate(labels):
+                item = self.navigation.item(row)
+                if item is None:
+                    continue
+                if state.project is not None and row < active_step:
+                    prefix = "✓"
+                elif row == 4 and not state.busy:
+                    prefix = "··"
+                else:
+                    prefix = f"{row + 1:02d}"
+                item.setText(f"{prefix}  {label}")
 
 
 else:

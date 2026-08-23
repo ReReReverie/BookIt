@@ -773,6 +773,29 @@ def test_offscreen_window_and_drop_signals_when_qt_is_available(tmp_path: Path) 
         FakeScheduler(),
     )
     window = MainWindow(controller)
+    assert window.findChild(QtWidgets.QFrame, "header") is None
+    assert window.findChild(QtWidgets.QLabel, "sourceStatus") is None
+    assert window.findChild(QtWidgets.QLabel, "autosaveStatus") is None
+    assert window.import_page.drop_zone.findChild(QtWidgets.QPushButton, "primaryButton") is not None
+    assert window.autosave_timer.isSingleShot()
+    controller.restore_project(make_project(str(source)))
+    window.review_page.refresh(controller.state)
+    assert window.review_page.findChild(QtWidgets.QListWidget, "reviewWarnings") is None
+    assert window.review_page.next_step_card.objectName() == "nextStepCard"
+    assert window.review_page.next_step_summary.text().startswith("1 warning noted above")
+    chapter_buttons = [
+        button
+        for button in window.review_page.findChildren(QtWidgets.QPushButton)
+        if button.text() == "Build chapters"
+    ]
+    assert chapter_buttons == [window.review_page.chapters_button]
+    chapter_requests: list[bool] = []
+    window.review_page.chapters_requested.connect(lambda: chapter_requests.append(True))
+    window.review_page.chapters_button.click()
+    application.processEvents()
+    assert chapter_requests == [True]
+    assert controller.state.screen is UiScreen.CHAPTERS
+    controller.restore_project(make_project(str(source)))
     imported_paths: list[str] = []
     dropped_paths: list[tuple[str, ...]] = []
     window.import_page.import_requested.connect(imported_paths.append)

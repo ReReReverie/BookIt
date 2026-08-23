@@ -116,7 +116,7 @@ old analyzed fingerprint until a new analysis is committed; this prevents
 exporting stale content. Reanalysis can produce new warnings, chapters, and
 assets.
 
-## Autosave and recovery
+## Autosave and session cleanup
 
 Autosave can debounce edits and write an incomplete `draft.json` under the
 project directory. The UI/caller owns the timer, records the pending edit, and
@@ -125,9 +125,11 @@ it does not create or own a timer or background thread. A draft does not
 replace `project.json` and cannot make an incomplete project exportable.
 
 When closing while a draft write is pending or active, the controller flushes
-or waits for it and reports that closing is blocked if the write fails. A
-recovered draft should be reviewed and analyzed/committed as needed before
-export.
+or waits for it and reports that closing is blocked if the write fails. After
+the worker scheduler has stopped, the application removes its transient
+project manifests, drafts, and extracted assets. A later launch always opens
+the blank Import workspace, including after a prior build or an interrupted
+session. This cleanup never touches the source PDF or the selected EPUB path.
 
 ## Warnings and fallbacks
 
