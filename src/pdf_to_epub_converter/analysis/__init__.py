@@ -11,9 +11,12 @@ from .pdf_analyzer import (
     PdfProjectAnalyzer,
 )
 from .rendering import (
-    THUMBNAIL_MAX_HEIGHT,
-    THUMBNAIL_MAX_PIXELS,
-    THUMBNAIL_MAX_WIDTH,
+    COVER_THUMBNAIL_MAX_HEIGHT,
+    COVER_THUMBNAIL_MAX_PIXELS,
+    COVER_THUMBNAIL_MAX_WIDTH,
+    CoverValidationError,
+    create_cover_thumbnail,
+    validate_custom_cover,
 )
 from .text import (
     AMBIGUOUS_TEXT_IMAGE_OVERLAP_RATIO,
@@ -26,16 +29,17 @@ from .text import (
 
 __all__ = [
     "AMBIGUOUS_TEXT_IMAGE_OVERLAP_RATIO",
+    "COVER_THUMBNAIL_MAX_HEIGHT",
+    "COVER_THUMBNAIL_MAX_PIXELS",
+    "COVER_THUMBNAIL_MAX_WIDTH",
     "CROSS_PAGE_CONTINUATION_MARKER",
     "FULL_PAGE_IMAGE_COVERAGE_RATIO",
     "HEADING_SIZE_RATIO",
     "MIN_IMAGE_COVERAGE_RATIO",
     "MIN_TEXT_VOLUME_RATIO",
-    "THUMBNAIL_MAX_HEIGHT",
-    "THUMBNAIL_MAX_PIXELS",
-    "THUMBNAIL_MAX_WIDTH",
     "AnalysisAsset",
     "CorruptPdfError",
+    "CoverValidationError",
     "EncryptedPdfError",
     "PdfAnalysisArtifact",
     "PdfAnalysisError",
@@ -44,5 +48,7 @@ __all__ = [
     "PdfEncryptedError",
     "PdfPageArtifact",
     "PdfProjectAnalyzer",
+    "create_cover_thumbnail",
     "stage_analysis_assets",
+    "validate_custom_cover",
 ]

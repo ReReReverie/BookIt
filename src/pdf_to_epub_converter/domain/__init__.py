@@ -26,6 +26,7 @@ from .contracts import (
     execute_export,
     run_analysis,
     run_export,
+    stage_cover_asset,
 )
 from .models import (
     DEFAULT_MAX_IMAGE_HEIGHT,
@@ -33,6 +34,7 @@ from .models import (
     DEFAULT_MAX_IMAGE_WIDTH,
     MAX_RENDER_DPI,
     MIN_RENDER_DPI,
+    SUPPORTED_COVER_MIME_TYPES,
     AnalysisOptions,
     AnalysisResult,
     AssetDescriptor,
@@ -91,6 +93,7 @@ __all__ = [
     "MIN_RENDER_DPI",
     "MIN_SUPPORTED_PROJECT_SCHEMA_VERSION",
     "PROJECT_MIGRATIONS",
+    "SUPPORTED_COVER_MIME_TYPES",
     "AnalysisOptions",
     "AnalysisResult",
     "AssetDescriptor",
@@ -158,4 +161,5 @@ __all__ = [
     "run_analysis",
     "run_export",
     "serialize_project",
+    "stage_cover_asset",
 ]

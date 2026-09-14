@@ -1,232 +1,173 @@
-# PDF-to-EPUB Converter Architecture
+# BookIT architecture
 
-## Scope and layer direction
+## Scope
 
-This is an offline Windows desktop application. It accepts one user-selected
-filesystem PDF at a time and produces an EPUB 3.0 with selectable, reflowable
-text plus retained
-illustrations. There is no network service, cloud project format, or OCR
-engine. A page without a usable text layer is exported as an image fallback
-and receives a visible warning. Reachable UNC paths are not explicitly
-rejected; accessing one is filesystem access selected by the user, not an
-application upload. The source tree contains the domain, analysis, EPUB,
-persistence, infrastructure, UI contracts, and widget/controller code.
-`app.py` composes the Qt application, paths, repository, analyzer, exporter,
-validator, scheduler, facade, controller, and window.
+BookIT is an offline Windows desktop application. It accepts several
+user-selected PDFs and writes one EPUB 3.0 per admitted book. Text-layer pages
+are converted to selectable text, while pages without a usable text layer
+retain a mandatory full-page image fallback. There is no cloud project,
+upload, telemetry, OCR, or network conversion service.
 
-The supported Python range is exactly `>=3.12,<3.15`. The stack includes
-PySide6, pdfplumber, pypdfium2, pypdf, Pillow, and PyInstaller. PDF-library and
-Qt types must not cross into `domain`.
+The supported Python range is `>=3.12,<3.15`. PDF/image and Qt dependencies
+must not cross into `domain`.
 
-The layers are deliberately one-directional:
+## Layer direction
 
-1. The UI/application orchestration owns PySide6 views, workers,
-   cancellation, progress, and composition. PDF/EPUB work must never run on
-   the GUI thread.
-2. Analysis opens the PDF, fingerprints it, extracts normalized page data, and
-   produces an artifact whose referenced binary assets are staged by the
-   application through a project-scoped repository transaction.
-3. Domain contains standard-library-only models, result state matrices,
-   serialization, and synchronous protocols.
-4. Persistence and EPUB adapters implement the protocols and own filesystem,
-   PDF, image, and archive-library details.
+1. `ui` renders immutable queue snapshots and sends user commands.
+2. `application` serializes metadata reading and conversion, owns queue state,
+   and maps adapter outcomes to queue item errors.
+3. `analysis` fingerprints PDFs and produces normalized page data plus bounded
+   asset payloads.
+4. `epub` generates/validates EPUB archives and atomically publishes outputs.
+5. `persistence` owns project snapshots and image assets.
+6. `infrastructure` supplies paths, cancellation, progress, and worker lanes.
+7. `domain` defines standard-library-only values, invariants, and protocols.
 
-The synchronous worker protocols are intentional: a PySide6 worker owns the
-thread or task scheduling and invokes the synchronous operation. This keeps the
-domain independently testable.
+Synchronous analysis and export are intentional. They run inside the worker
+lane selected by the application facade; the Qt GUI thread only handles
+signals and widget state.
 
-## Page, block, and chapter invariants
+## Queue boundary
 
-`PageAnalysis.page_index` is zero-based. A `ConversionProject` requires pages
-to be ordered and exactly contiguous (`0..page_count - 1`). Every block has a
-unique `reading_order`; exporters sort by that value and never infer a tie
-rule. Optional block IDs are also unique within a page.
-
-Text blocks retain a `heading` or `paragraph` role. `PageBreakBlock` is an
-explicit block type. The effective classification is the user override when
-present, otherwise the detector result:
-
-- `TEXT` permits text blocks and pagebreaks, and does not permit image blocks.
-- `IMAGE` requires exactly one `ImageBlock` with `is_full_page=True`, followed
-  by exactly one pagebreak; it does not contain text.
-- `MIXED` requires at least one text block and one image block and may contain
-  pagebreaks. The common reading order is preserved.
-
-When `has_text_layer=False`, the adapter must produce the `IMAGE` shape above,
-retain a full-page asset even when `include_images=False`, and add a
-`no_text_layer` warning. `include_images` controls optional illustrations only;
-it cannot disable mandatory fallback assets.
-
-Chapter ranges are resolved, inclusive integers. They are in bounds, ordered,
-and non-overlapping. Gaps are valid and become automatic `Untitled` sections.
-No chapter definitions become one automatic `Untitled` section covering all
-pages. Chapter IDs, when supplied, are unique. Levels are positive, the first
-level is 1, and a level cannot jump by more than one from the preceding entry.
-
-## Project snapshots and asset ownership
-
-The project repository is the ownership boundary for both JSON and binary
-assets. An asset has a stable project-scoped ID, MIME type, SHA-256 digest, and
-byte size. A read-only `AssetReader` exposes only:
+`QueueApplicationFacade` is the only application service exposed to the UI.
+It receives explicit `QueueDependencies`:
 
 ```text
-exists(asset_id) -> bool
-metadata(asset_id) -> AssetMetadata
-read(asset_id) -> bytes
+analyzer, exporter, validator, repository,
+metadata_reader (optional)
 ```
 
-Analysis starts a `ProjectSnapshotTransaction`, stages assets with
-`stage_asset(asset_id, data, mime_type)`, and commits the complete project and
-all staged assets as one new snapshot. Commit is compare-and-swap guarded by
-the transaction's base revision. `abort()` discards every staged asset and
-reference. A read-only snapshot asset source is passed explicitly to EPUB
-export; the exporter never reaches into a global asset store.
+The four adapters are the composition root's required dependencies. The
+optional metadata reader is an injection hook; when it is absent, the queue
+uses its built-in lightweight PDF metadata reader. The queue owns its executor
+and cleanup; no scheduler or persistence callback is part of this dependency
+object. The service owns one serialized lane. The state sequence is:
 
-The filesystem implementation stores a project below
-`%LOCALAPPDATA%\PDFToEPUBConverter\projects\<project_id>` and must validate
-IDs, write project JSON atomically, verify asset digest/size on read, and
-garbage-collect only assets owned by the deleted project. Temporary files are
-outside the committed snapshot until the final replace succeeds.
-
-## Revisions, drafts, and cancellation
-
-`ProjectRepository.save(project, expected_revision=...)` is a committed
-complete-snapshot operation. A compare-and-swap mismatch raises a coded
-revision conflict. `save_draft` may persist incomplete analysis for recovery,
-but it never changes the last committed complete snapshot. Loading a project
-without asking for a draft always returns that last-good snapshot.
-
-Draft timing belongs to the caller/UI. `DraftAutosave.schedule()` replaces the
-pending value and `flush()` performs the write when the caller's debounce timer
-invokes it. `DraftAutosave` owns neither a timer nor a background thread, and
-its `cancel()` only drops the pending write.
-
-Adapters may cooperatively raise `CancellationRequested` between pages/assets
-and before any replace. `run_analysis` and `run_export` are the application
-boundary helpers that normalize that exception to `CANCELLED`. The documented
-primary cancellation contract is analysis and export; autosave is scheduled
-and tracked separately. Current `run_analysis` cancellation normalization
-returns no project and does not persist or promise a recovery draft. The domain
-result type can validate an explicitly supplied incomplete project, but that is
-not the current analysis flow. A cancelled export has no committed output.
-Failed/cancelled export transactions must not replace an existing destination.
-
-The result matrices are strict:
-
-| Result | Required state | Forbidden state |
-| --- | --- | --- |
-| Analysis `COMPLETED` | complete project, no error code/message | incomplete or missing project |
-| Analysis `CANCELLED` | error code `cancelled`; current boundary returns no project | complete project or error message |
-| Analysis `FAILED` | no project, stable non-cancel error code, message | missing error details |
-| Export `COMPLETED` | committed output path, `output_committed=True`, no validation errors | uncommitted output or errors |
-| Export `CANCELLED` | error code `cancelled`, no output path | output replacement or validation errors |
-| Export `FAILED` | no output path, stable error code and message | replaced output; validation failures must include findings |
-
-Stable codes distinguish source missing/changed, missing assets, invalid
-metadata, validation failure, I/O, replacement failure, cancellation, and
-revision conflict.
-
-## Source relinking and stale analysis
-
-`SourceFingerprint` compares content by size and SHA-256; path and timestamp
-are not content identity. The application supplies a newly computed fingerprint
-or `None` to `ConversionProject.relink`, which returns one of:
-
-- `MATCHED` — same path and content;
-- `MOVED_SAME_CONTENT` — a different path with the same content;
-- `MISSING` — no readable candidate path;
-- `CHANGED_REQUIRES_REANALYSIS` — size or digest differs.
-
-Missing and changed source states block export and reuse of old page analysis.
-The moved/same-content result updates the selected path while preserving the
-analysis. A changed result retains the analyzed fingerprint and marks the
-project stale until a new analysis is committed.
-
-## Strict project JSON and migrations
-
-The v1 envelope is:
-
-```json
-{
-  "schema_version": 1,
-  "project": {
-    "project_id": "...",
-    "source_path": null,
-    "source_fingerprint": null,
-    "source_link_status": "matched",
-    "metadata": {},
-    "page_analyses": [],
-    "chapters": [],
-    "warnings": [],
-    "analysis_complete": false
-  }
-}
+```text
+IDLE
+  -> READING_METADATA
+  -> RUNNING
+  -> (WAITING_CONFLICT -> RUNNING)*
+  -> COMPLETED
 ```
 
-Every v1 object has an explicit required field set, including fields whose
-value is `null` or an empty array. Unknown keys are rejected recursively.
-Duplicate JSON keys and `NaN`/`Infinity` are rejected. Model validation errors
-are wrapped as path-bearing `ProjectSerializationError` values. The migration
-registry currently supports the provisional v0 shape and resolves its
-omitted defaults and chapter ends before strict v1 parsing. Unsupported old
-and future versions are rejected. Migrations must advance one version and be
-idempotent; canonical serialization uses sorted keys and finite JSON values.
+Cancellation may move active work through `CANCELLING`; close ends in
+`CLOSED`. The next queue item cannot start before the active item has reached a
+terminal outcome. A failed item does not erase completed items, and
+`retry_failed()` selects only failed rows.
 
-Binary data never appears in this JSON; only asset IDs and metadata references
-are serialized.
+Admission normalizes paths and rejects folders, non-PDF files, missing files,
+and canonical duplicates as `RejectedSourceView` values. A rejection is
+displayed without discarding valid inputs. Metadata defaults come from the
+lightweight reader when available; title, author, language, and cover policy
+remain per-item queue values.
 
-## EPUB generation and validation
+## UI boundary
 
-`ExportOptions.epub_version` is exactly `"3.0"`. An `EpubExporter` receives a
-`ConversionProject`, `ExportOptions`, a read-only `AssetReader`, and an
-`EpubValidator` explicitly. It must:
+The controller is Qt-free. It stores the latest `QueueSnapshot`, a selected
+item ID, and subscriber callbacks. It does not construct projects, run
+adapters, persist drafts, or schedule timers.
 
-1. reject incomplete, missing-source, changed-source, invalid-metadata, and
-   missing-asset projects before committing output;
-2. write an archive to a unique temporary path;
-3. emit text, images, pagebreaks, cover metadata, and inclusive sections in
-   deterministic reading order;
-4. run the validator against the temporary archive and report coded findings;
-5. check cancellation; and
-6. atomically replace the requested destination only after successful
-   validation.
+The window has one workspace:
 
-Validation failure, cancellation, and replacement failure leave an existing
-   destination untouched.
+```text
+export folder
+multi-PDF chooser/drop zone
+queue rows and rejection feedback
+selected-book editor (title, author, language, cover)
+selected cover preview
+start / cancel / retry failed / remove
+active progress and status
+```
 
-## Resource limits and security
+`QueueSnapshot.editing_frozen` controls the folder picker, source admission,
+remove action, metadata fields, and cover controls while work is active.
+Selection remains available so the user can inspect rows. `MainWindow` bridges
+facade callbacks to the GUI thread through a queued Qt signal.
 
-`AnalysisOptions.render_dpi` is bounded to 36–600. Rendered image width,
-height, and total pixels are separately bounded. Adapters must apply these
-limits before allocating image buffers. `minimum_image_area_ratio` is a
-normalized inclusive threshold; a full-page fallback is always retained.
+Cover policy is `first_page` by default, `custom` for in-memory JPG/PNG bytes,
+or `none`. `preview_cover(item_id)` is called only on the selected item and on
+demand. Page thumbnails, page-review data, classification controls, manual
+chapters, EPUB structure preview, relinking, reanalysis, autosave, and draft
+recovery are deliberately outside this architecture.
 
-Only explicit user-selected filesystem paths are accepted. Reachable UNC paths
-are not currently rejected, so the offline promise means no application upload,
-cloud service, or telemetry—not that Windows can never access a selected network
-share. Adapters must avoid initiating network services, shell execution, path
-traversal in IDs, and unbounded image or PDF memory retention. Page resources
-should be released after normalized domain data and committed assets are
-produced.
+## Conflict and cancellation semantics
 
-## Composition root and packaging milestone
+Before replacing an existing destination, the queue publishes a
+`QueueConflict(item_id, operation_id, output_path)`. The UI offers Replace,
+Skip, and Cancel. Every response includes the current identifiers; a stale
+response is rejected by the facade. Closing or dismissing the dialog is mapped
+to `ConflictAction.CANCEL`.
 
-`src/pdf_to_epub_converter/app.py` constructs the analyzer, project repository,
-EPUB exporter and validator, scheduler, facade, controller, window, and Qt event
-loop. Dependencies remain injectable for composition tests. Startup errors are
-reported without a traceback at the process boundary, and scheduler cleanup is
-owned by the application runtime.
+Cancellation is cooperative. Adapters check between pages/assets/archive
+members and before output replacement. A close request calls `cancel()` when
+necessary, then `facade.close(wait=True)`. The runtime closes the scheduler
+after the facade has drained and finally clears BookIT-owned transient session
+data.
 
-`packaging/pdf_to_epub_converter.spec` resolves `src` relative to the checked-out
-project, but it is still labeled for the former placeholder and has empty
-`hiddenimports` and `datas` lists. Release packaging must update and verify that
-spec against the composed application.
+## Persistence and session lifetime
 
-## Test expectations
+The repository is the ownership boundary for project JSON and referenced image
+assets. Complete snapshots stage assets before publishing references, use
+compare-and-swap revisions, and preserve the last complete snapshot on failed
+or cancelled work. Temporary archive files are created beside the requested
+output and removed after each operation.
 
-Domain tests cover model invariants, classification and fallback semantics,
-relink outcomes, result matrices, cancellation normalization, strict JSON and
-migrations, and the public repository/asset/EPUB protocols. Adapter tests must
-separately cover atomic repository writes, staged asset cleanup, PDF
-extraction, EPUB structure/validation/output preservation, worker threading,
-and a PyInstaller smoke package.
+Project directories under
+`%LOCALAPPDATA%\PDFToEPUBConverter\projects` are a transient session cache,
+not history. Startup clears interrupted project/draft/assets before showing a
+window; close clears them after worker cleanup. The source PDF and selected
+EPUB output are never targets of this cleanup. The application never restores a
+prior project or remembers an export folder.
+
+## EPUB transaction
+
+The exporter receives a complete project, an `ExportOptions` value, a scoped
+read-only asset source, and an `EpubValidator`. It:
+
+1. validates source, metadata, project completeness, and asset closure;
+2. generates an archive in a unique temporary path;
+3. validates ZIP/container/package/spine/navigation/resource relationships;
+4. checks cancellation; and
+5. atomically replaces the requested destination.
+
+Validation findings, write errors, replacement errors, and cancellation are
+mapped to a failed/cancelled queue item. An existing destination remains
+untouched unless the full transaction succeeds.
+
+## Composition root
+
+`app.py` creates `QApplication`, resolves safe application directories, clears
+old repository sessions, constructs analyzer/exporter/validator/repository,
+creates `QueueDependencies`, then instantiates `QueueApplicationFacade`,
+`MainWindowController`, and the window. The queue owns its serialized executor;
+an optional scheduler resource can be supplied by an embedding caller for
+shutdown compatibility. No saved project is loaded during startup.
+
+`ApplicationRuntime.close()` is idempotent and owns shutdown order:
+
+```text
+controller.close(wait=True)
+  -> facade.cancel() when active
+  -> facade.close(wait=True)
+scheduler.close(wait=True)
+clear_persisted_projects(repository)
+```
+
+## Resource and security constraints
+
+PDF rendering is bounded by `AnalysisOptions` before image buffers are
+allocated. Filesystem adapters validate application-owned path components,
+asset IDs, digests, and sizes. Only explicit user paths enter the queue.
+Reachable UNC paths may be used by Windows as ordinary filesystem access; the
+application does not upload them. Repository cleanup must stay scoped to its
+verified application root and must never follow an untrusted reparse point.
+
+## Verification expectations
+
+Tests cover queue admission and duplicate rejection, sequential state
+publication, editor/folder freeze, selected cover preview, conflict dismissal,
+progress, item failures, retry-only-failed behavior, cooperative close, and
+offscreen composition. Backend tests cover PDF extraction, asset/repository
+transactions, EPUB validation, cancellation/output preservation, path safety,
+and the Windows packaging smoke path.

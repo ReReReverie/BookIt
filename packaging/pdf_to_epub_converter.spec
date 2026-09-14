@@ -7,7 +7,8 @@ analysis for the three Qt modules used by the application while filtering the
 Qt plugin and translation payload before it reaches the analysis graph.
 """
 
-from pathlib import Path
+import importlib.util
+from pathlib import Path, PurePosixPath
 
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
@@ -55,6 +56,76 @@ def _append_unique_names(target: list[str], values: list[str]) -> None:
     for value in values:
         if value not in target:
             target.append(value)
+
+
+VC_RUNTIME_DLL_NAMES = frozenset(
+    {
+        "concrt140.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "msvcp140_codecvt_ids.dll",
+        "vcamp140.dll",
+        "vccorlib140.dll",
+        "vcomp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    }
+)
+
+
+def _is_vc_runtime_entry(entry: tuple[object, ...]) -> bool:
+    """Identify CRT entries in either PyInstaller TOC tuple layout."""
+
+    return any(
+        PurePosixPath(str(value).replace("\\", "/")).name.casefold()
+        in VC_RUNTIME_DLL_NAMES
+        for value in entry[:2]
+    )
+
+
+def _is_external_icu_entry(entry: tuple[object, ...]) -> bool:
+    """Identify PATH-resolved ICU DLLs such as ``icuuc.dll``."""
+
+    return any(
+        (file_name := PurePosixPath(str(value).replace("\\", "/")).name.casefold()).startswith("icu")
+        and file_name.endswith(".dll")
+        for value in entry[:2]
+    )
+
+
+def _pyside6_package_root() -> Path:
+    """Resolve the PySide6 package used by the active packaging environment."""
+
+    module_spec = importlib.util.find_spec("PySide6")
+    if module_spec is None or not module_spec.submodule_search_locations:
+        raise RuntimeError("The active packaging environment has no PySide6 package")
+    return Path(next(iter(module_spec.submodule_search_locations))).resolve()
+
+
+def _pin_pyside6_vc_runtime_family(
+    entries: list[tuple[object, ...]],
+) -> list[tuple[object, ...]]:
+    """Keep one PySide6-built CRT family at the bundle's shared DLL root.
+
+    Python's dependency scan can add an older CRT at the bundle root while
+    PySide6's hooks add newer copies below ``PySide6`` and ``shiboken6``.
+    Windows searches those package directories first, so retaining both can
+    make Qt extension imports fail with a misleading procedure-not-found
+    error.  One canonical family also serves Python, Qt, and pypdfium2.
+    """
+
+    filtered = [
+        entry
+        for entry in entries
+        if not (_is_vc_runtime_entry(entry) or _is_external_icu_entry(entry))
+    ]
+    pyside6_root = _pyside6_package_root()
+    for runtime_name in sorted(VC_RUNTIME_DLL_NAMES, key=str.casefold):
+        source = pyside6_root / runtime_name
+        if source.is_file():
+            filtered.append((runtime_name, str(source), "BINARY"))
+    return filtered
 
 
 datas: list[tuple[str, str]] = []
@@ -197,6 +268,14 @@ analysis = Analysis(
     excludes=["tkinter", *OPTIONAL_QT_EXCLUDES],
     noarchive=False,
 )
+# Apply this after Analysis so the normalization covers Python's built-in
+# runtime collection as well as PySide6 and package-hook contributions.
+analysis.binaries[:] = _pin_pyside6_vc_runtime_family(list(analysis.binaries))
+analysis.datas[:] = [
+    entry
+    for entry in analysis.datas
+    if not (_is_vc_runtime_entry(entry) or _is_external_icu_entry(entry))
+]
 pyz = PYZ(analysis.pure)
 executable = EXE(
     pyz,

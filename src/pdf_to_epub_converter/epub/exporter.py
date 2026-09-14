@@ -84,7 +84,7 @@ class EpubExporter:
                 cancellation=cancellation,
                 progress=progress,
             )
-            _write_archive(package, temporary_archive)
+            _write_archive(package, temporary_archive, cancellation=cancellation)
             check_cancellation(cancellation)
 
             issues = _validate_temporary_archive(
@@ -177,7 +177,12 @@ def _validate_project_for_epub(project: ConversionProject) -> None:
         raise InvalidMetadataError("EPUB source metadata requires a source path")
 
 
-def _write_archive(package: EpubPackage, archive_path: Path) -> None:
+def _write_archive(
+    package: EpubPackage,
+    archive_path: Path,
+    *,
+    cancellation: CancellationToken | None = None,
+) -> None:
     """Write package members with an uncompressed first mimetype entry."""
 
     seen_paths: set[str] = set()
@@ -189,7 +194,14 @@ def _write_archive(package: EpubPackage, archive_path: Path) -> None:
             compresslevel=9,
             strict_timestamps=False,
         ) as archive:
-            for generated_file in package.files:
+            for member_index, generated_file in enumerate(package.files, start=1):
+                # The generator checks between assets/documents and the outer
+                # transaction checks before replacement.  A coarse archive
+                # cadence also keeps a large ZIP write interruptible without
+                # changing the established cancellation call pattern for
+                # small packages.
+                if member_index % 32 == 0:
+                    check_cancellation(cancellation)
                 if generated_file.path in seen_paths:
                     raise OutputWriteError(
                         f"generated EPUB member path is duplicated: {generated_file.path}"

@@ -57,7 +57,7 @@ from enum import Enum
 from hashlib import sha256
 from pathlib import Path
 from types import TracebackType
-from typing import Any, BinaryIO, Self, cast
+from typing import Any, BinaryIO, ClassVar, Self, cast
 
 from ..domain.contracts import (
     AssetIntegrityError,
@@ -338,7 +338,7 @@ class _WindowsFileSystemApi:
             ]
 
         class IoStatusUnion(ctypes.Union):
-            _fields_ = [  # ctypes requires this mutable descriptor.
+            _fields_: ClassVar[Any] = [
                 ("status", ctypes.c_long),
                 ("pointer", wintypes.LPVOID),
             ]
@@ -893,7 +893,10 @@ class _WindowsFileSystemApi:
         handle: int,
         destination: Path,
     ) -> None:
-        destination_text = str(destination)
+        # FileRenameInformation receives a native absolute path.  The normal
+        # Win32 spelling is rejected for some long pytest/application-data
+        # paths, while the extended spelling is accepted consistently.
+        destination_text = str(_windows_extended_path(destination))
         file_name_type = self._wintypes.WCHAR * len(destination_text)
 
         # The filename array length is part of the native structure type, so
@@ -2212,11 +2215,23 @@ class LocalProjectSnapshotTransaction:
             # can safely clean up after an already-failed commit.
             self._cleanup_staging()
             return
+        cleanup_error: BaseException | None = None
         try:
-            self._workspace.close()
-            self._cleanup_staging()
+            try:
+                self._workspace.close()
+            except BaseException as error:  # noqa: BLE001 - cleanup must continue
+                cleanup_error = error
+            try:
+                self._cleanup_staging()
+            except BaseException as error:  # noqa: BLE001 - preserve close failure
+                if cleanup_error is None:
+                    cleanup_error = error
+                else:
+                    cleanup_error.add_note(f"additional abort cleanup failure: {error}")
         finally:
             self._state = "aborted"
+        if cleanup_error is not None:
+            raise cleanup_error
 
     def _cleanup_staging(self) -> None:
         path = self._transaction_directory
@@ -3244,8 +3259,16 @@ class LocalProjectRepository:
 
     cleanup_orphaned_staging = cleanup_staging
 
-    def delete(self, project_id: str) -> None:
-        """Delete one project directory and only its project-owned files."""
+    def cleanup_project(self, project_id: str) -> None:
+        """Remove one transient project directory, idempotently and safely.
+
+        The repository owns only the project directory below ``root``.  This
+        operation therefore removes manifests, staged assets, and committed
+        asset blobs for the selected project, while never receiving or
+        traversing a source PDF or an exported EPUB path.  Callers should use
+        it after a queue item has finished and again during application close;
+        a missing project is already clean.
+        """
 
         _validate_path_component(project_id, "project_id")
         with self._repository_lock() as root_capability:
@@ -3282,6 +3305,11 @@ class LocalProjectRepository:
                 return
             shutil.rmtree(project_directory)
             _fsync_directory(self.root)
+
+    # ``delete`` is the long-standing repository protocol name.  Keep it as
+    # an explicit alias so existing composition roots retain the same safe,
+    # idempotent cleanup semantics while new queue code can say what it does.
+    delete = cleanup_project
 
     def list_project_ids(self) -> tuple[str, ...]:
         with self._repository_lock():

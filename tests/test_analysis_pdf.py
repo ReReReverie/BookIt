@@ -15,11 +15,17 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from pdf_to_epub_converter.analysis import (
+    COVER_THUMBNAIL_MAX_HEIGHT,
+    COVER_THUMBNAIL_MAX_PIXELS,
+    COVER_THUMBNAIL_MAX_WIDTH,
     CROSS_PAGE_CONTINUATION_MARKER,
+    CoverValidationError,
     PdfAnalysisArtifact,
     PdfCorruptError,
     PdfEncryptedError,
     PdfProjectAnalyzer,
+    create_cover_thumbnail,
+    validate_custom_cover,
 )
 from pdf_to_epub_converter.analysis import pdf_analyzer as pdf_analyzer_module
 from pdf_to_epub_converter.analysis.rendering import render_bounded_page
@@ -225,10 +231,9 @@ def test_pdf_analysis_extracts_metadata_text_images_chapters_and_warnings(tmp_pa
     assert second_page.image_blocks[0].is_full_page is False
     assert image_page.image_blocks[0].is_full_page is True
     assert all(asset.data.startswith(b"\x89PNG") for asset in artifact.assets)
-    assert all(
-        page.thumbnail is not None and page.thumbnail.metadata.size_bytes > 0
-        for page in artifact.page_artifacts
-    )
+    assert artifact.project.cover_asset_id == "cover-page-0"
+    assert artifact.read_cover_asset() is not None
+    assert all(not hasattr(page, "thumbnail") for page in artifact.page_artifacts)
     assert any(chapter.title.startswith("Chapter 1") for chapter in artifact.project.chapters)
     assert any(chapter.title.startswith("Chapter 2") for chapter in artifact.project.chapters)
 
@@ -415,6 +420,79 @@ def test_progress_callback_runtime_error_propagates_unchanged(tmp_path: Path) ->
     assert raised.value is expected_error
 
 
+def test_only_the_default_cover_is_rendered_for_text_pages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "text-pages.pdf"
+    document = canvas.Canvas(str(source), pagesize=(PAGE_WIDTH, PAGE_HEIGHT))
+    for page_number in range(3):
+        document.drawString(72, 700, f"Readable page {page_number + 1}")
+        document.showPage()
+    document.save()
+
+    original_render = pdf_analyzer_module.render_bounded_page
+    calls = 0
+
+    def tracked_render(*args: Any, **kwargs: Any) -> Image.Image:
+        nonlocal calls
+        calls += 1
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_analyzer_module, "render_bounded_page", tracked_render)
+    artifact = PdfProjectAnalyzer().analyze_artifact(
+        str(source),
+        AnalysisOptions(render_dpi=72),
+    )
+
+    assert calls == 1
+    assert artifact.project.cover_asset_id == "cover-page-0"
+    assert tuple(asset.asset_id for asset in artifact.assets) == ("cover-page-0",)
+    assert all(not asset.asset_id.startswith("thumbnail-page-") for asset in artifact.assets)
+
+
+def test_cover_preview_is_on_demand_and_does_not_degrade_full_resolution_asset(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "cover-preview.pdf"
+    document = canvas.Canvas(str(source), pagesize=(PAGE_WIDTH, PAGE_HEIGHT))
+    document.drawString(72, 700, "Cover page text")
+    document.showPage()
+    document.drawString(72, 700, "Second page text")
+    document.save()
+
+    artifact = PdfProjectAnalyzer().analyze_artifact(
+        str(source),
+        AnalysisOptions(render_dpi=72),
+    )
+    cover = artifact.read_cover_asset()
+    assert cover is not None
+    original_bytes = cover.data
+
+    preview = create_cover_thumbnail(original_bytes, cover.mime_type)
+
+    assert preview
+    assert preview != original_bytes
+    assert artifact.read_cover_asset() is not None
+    assert artifact.read_cover_asset().data == original_bytes  # type: ignore[union-attr]
+    with Image.open(BytesIO(preview)) as image:
+        assert image.width <= COVER_THUMBNAIL_MAX_WIDTH
+        assert image.height <= COVER_THUMBNAIL_MAX_HEIGHT
+        assert image.width * image.height <= COVER_THUMBNAIL_MAX_PIXELS
+
+
+def test_custom_cover_validation_requires_matching_bounded_jpeg_or_png() -> None:
+    valid_png = _image_bytes((30, 60, 90), (32, 48))
+    validate_custom_cover(valid_png, "image/png")
+
+    with pytest.raises(CoverValidationError, match="MIME type"):
+        validate_custom_cover(valid_png, "image/jpeg")
+    with pytest.raises(CoverValidationError, match="valid JPEG"):
+        validate_custom_cover(b"not-an-image", "image/jpeg")
+    with pytest.raises(CoverValidationError, match="image/jpeg or image/png"):
+        validate_custom_cover(valid_png, "image/webp")
+
+
 def test_cancellation_is_checked_between_mixed_page_image_crops(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -454,17 +532,12 @@ def test_full_render_closes_when_cancelled_before_first_crop_without_masking_err
     cancellation = IdentityCancellation(expected_error)
     full_render = Image.new("RGB", (612, 792), "white")
     original_close = full_render.close
-    original_make_thumbnail = pdf_analyzer_module.make_thumbnail
     resource_state = {"closed": False, "crop_calls": 0}
 
     def tracked_render(*args: Any, **kwargs: Any) -> Image.Image:
         del args, kwargs
-        return full_render
-
-    def cancel_after_thumbnail(image: Image.Image) -> Image.Image:
-        thumbnail = original_make_thumbnail(image)
         cancellation.cancelled = True
-        return thumbnail
+        return full_render
 
     def unexpected_crop(*args: Any, **kwargs: Any) -> None:
         del args, kwargs
@@ -477,7 +550,6 @@ def test_full_render_closes_when_cancelled_before_first_crop_without_masking_err
 
     full_render.close = close_with_failure  # type: ignore[method-assign]
     monkeypatch.setattr(pdf_analyzer_module, "render_bounded_page", tracked_render)
-    monkeypatch.setattr(pdf_analyzer_module, "make_thumbnail", cancel_after_thumbnail)
     monkeypatch.setattr(pdf_analyzer_module, "crop_page_image", unexpected_crop)
 
     with pytest.raises(CancellationRequested) as raised:

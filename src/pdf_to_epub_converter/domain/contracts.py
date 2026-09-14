@@ -13,12 +13,18 @@ snapshot or handing assets to the EPUB exporter.
 
 from __future__ import annotations
 
+import struct
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Protocol, runtime_checkable
 
 from .models import (
+    MAX_IMAGE_HEIGHT,
+    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_WIDTH,
+    SUPPORTED_COVER_MIME_TYPES,
     AnalysisOptions,
     AnalysisResult,
     AssetMetadata,
@@ -512,6 +518,35 @@ def stage_asset(
     return actual
 
 
+def stage_cover_asset(
+    transaction: AssetTransaction,
+    asset_id: str,
+    data: bytes,
+    mime_type: str,
+) -> AssetMetadata:
+    """Validate and stage a standalone JPEG/PNG cover asset.
+
+    Ordinary ``stage_asset`` remains format-agnostic for embedded/page images;
+    callers opt into this helper when the asset is selected as a cover.
+    """
+
+    _require_asset_transaction(transaction)
+    try:
+        if type(data) is not bytes:
+            raise TypeError("cover asset data must be bytes")
+        normalized_mime = _cover_mime_type(mime_type)
+        _validate_cover_payload(data, normalized_mime)
+    except (TypeError, ValueError) as error:
+        metadata_error = InvalidAssetMetadataError(
+            transaction.project_id,
+            asset_id,
+            str(error),
+        )
+        _abort_quietly(transaction, original_error=metadata_error)
+        raise metadata_error from error
+    return stage_asset(transaction, asset_id, data, normalized_mime)
+
+
 def ensure_project_complete(project: ConversionProject) -> None:
     """Require a complete project before committing a snapshot."""
 
@@ -584,6 +619,43 @@ def validate_project_asset_closure(
                 f"MIME type {metadata.mime_type!r} does not match "
                 f"the project reference {expected_mime_type!r}",
             )
+        if asset_id == project.cover_asset_id:
+            if metadata.mime_type not in SUPPORTED_COVER_MIME_TYPES:
+                raise InvalidAssetMetadataError(
+                    project.project_id,
+                    asset_id,
+                    "cover assets must use image/jpeg or image/png",
+                )
+            try:
+                cover_data = asset_reader.read(asset_id)
+            except FileNotFoundError as error:
+                raise AssetNotFoundError(project.project_id, asset_id) from error
+            except OSError as error:
+                raise RepositoryError(
+                    f"could not read cover asset {asset_id!r} in project "
+                    f"{project.project_id!r}: {error}",
+                    OperationErrorCode.IO_ERROR,
+                ) from error
+            if type(cover_data) is not bytes:
+                raise InvalidAssetMetadataError(
+                    project.project_id,
+                    asset_id,
+                    "read must return bytes",
+                )
+            if len(cover_data) != metadata.size_bytes or sha256(cover_data).hexdigest() != metadata.sha256:
+                raise AssetIntegrityError(
+                    project.project_id,
+                    asset_id,
+                    "cover bytes do not match metadata",
+                )
+            try:
+                _validate_cover_payload(cover_data, metadata.mime_type)
+            except ValueError as error:
+                raise InvalidAssetMetadataError(
+                    project.project_id,
+                    asset_id,
+                    str(error),
+                ) from error
 
 
 validate_asset_closure = validate_project_asset_closure
@@ -926,6 +998,170 @@ def _expected_image_mime_types(project: ConversionProject) -> dict[str, str]:
                 )
             expected[block.asset_id] = block.mime_type
     return expected
+
+
+def _cover_mime_type(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("cover MIME type must be image/jpeg or image/png")
+    normalized = value.strip().lower()
+    if normalized not in SUPPORTED_COVER_MIME_TYPES:
+        raise ValueError("cover MIME type must be image/jpeg or image/png")
+    return normalized
+
+
+def _validate_cover_payload(data: object, mime_type: str) -> None:
+    """Validate cheap JPEG/PNG structure and dimensions without decoding pixels."""
+
+    if type(data) is not bytes or not data:
+        raise ValueError("cover asset data must be non-empty bytes")
+    normalized_mime = _cover_mime_type(mime_type)
+    if normalized_mime == "image/png":
+        _validate_png_header(data)
+    else:
+        _validate_jpeg_header(data)
+
+
+def _validate_png_header(data: bytes) -> None:
+    signature = b"\x89PNG\r\n\x1a\n"
+    if len(data) < 33 or not data.startswith(signature):
+        raise ValueError("cover asset is not a valid PNG")
+    offset = len(signature)
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+    while offset < len(data):
+        if offset + 12 > len(data):
+            raise ValueError("cover asset is a truncated PNG")
+        chunk_length = struct.unpack(">I", data[offset : offset + 4])[0]
+        chunk_end = offset + 12 + chunk_length
+        if chunk_end > len(data):
+            raise ValueError("cover asset is a truncated PNG")
+        chunk_type = data[offset + 4 : offset + 8]
+        chunk_data = data[offset + 8 : offset + 8 + chunk_length]
+        expected_crc = struct.unpack(">I", data[offset + 8 + chunk_length : chunk_end])[0]
+        if zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF != expected_crc:
+            raise ValueError("cover asset has an invalid PNG checksum")
+        if not saw_ihdr:
+            if chunk_type != b"IHDR" or chunk_length != 13:
+                raise ValueError("cover asset has an invalid PNG header")
+            width, height = struct.unpack(">II", chunk_data[:8])
+            _validate_cover_dimensions(width, height)
+            saw_ihdr = True
+        elif chunk_type == b"IHDR":
+            raise ValueError("cover asset has more than one PNG header")
+
+        if chunk_type == b"IDAT":
+            saw_idat = True
+        elif chunk_type == b"IEND":
+            if chunk_length != 0:
+                raise ValueError("cover asset has an invalid PNG end marker")
+            saw_iend = True
+            if chunk_end != len(data):
+                raise ValueError("cover asset has data after the PNG end marker")
+            break
+        offset = chunk_end
+
+    if not saw_ihdr or not saw_idat or not saw_iend:
+        raise ValueError("cover asset is not a complete PNG")
+
+
+def _validate_jpeg_header(data: bytes) -> None:
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        raise ValueError("cover asset is not a valid JPEG")
+
+    # JPEG dimensions live in a Start Of Frame segment.  Walking marker
+    # lengths avoids decoding attacker-controlled pixel buffers at this
+    # domain boundary while still rejecting truncated or unbounded headers.
+    offset = 2
+    sof_markers = frozenset(
+        (
+            0xC0,
+            0xC1,
+            0xC2,
+            0xC3,
+            0xC5,
+            0xC6,
+            0xC7,
+            0xC9,
+            0xCA,
+            0xCB,
+            0xCD,
+            0xCE,
+            0xCF,
+        )
+    )
+    saw_dimensions = False
+    saw_scan = False
+    while offset < len(data):
+        if data[offset] != 0xFF:
+            raise ValueError("cover asset is not a valid JPEG")
+        while offset < len(data) and data[offset] == 0xFF:
+            offset += 1
+        if offset >= len(data):
+            break
+        marker = data[offset]
+        offset += 1
+        if marker == 0x00:
+            raise ValueError("cover asset is not a valid JPEG")
+        if marker == 0xD9:
+            if saw_dimensions and saw_scan:
+                return
+            raise ValueError("cover JPEG has no complete image scan")
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+            continue
+        if offset + 2 > len(data):
+            raise ValueError("cover asset is a truncated JPEG")
+        segment_length = struct.unpack(">H", data[offset : offset + 2])[0]
+        if segment_length < 2 or offset + segment_length > len(data):
+            raise ValueError("cover asset is a truncated JPEG")
+        if marker in sof_markers:
+            if segment_length < 7:
+                raise ValueError("cover JPEG has invalid image dimensions")
+            height, width = struct.unpack(">HH", data[offset + 3 : offset + 7])
+            _validate_cover_dimensions(width, height)
+            saw_dimensions = True
+            offset += segment_length
+            continue
+        if marker == 0xDA:
+            if not saw_dimensions:
+                raise ValueError("cover JPEG has no image dimensions")
+            saw_scan = True
+            offset += segment_length
+            while offset < len(data):
+                if data[offset] != 0xFF:
+                    offset += 1
+                    continue
+                marker_start = offset
+                offset += 1
+                while offset < len(data) and data[offset] == 0xFF:
+                    offset += 1
+                if offset >= len(data):
+                    raise ValueError("cover asset is a truncated JPEG")
+                scan_marker = data[offset]
+                offset += 1
+                if scan_marker == 0x00 or 0xD0 <= scan_marker <= 0xD7:
+                    continue
+                if scan_marker == 0xD9:
+                    return
+                offset = marker_start
+                break
+            continue
+        offset += segment_length
+    raise ValueError("cover JPEG has no image dimensions")
+
+
+def _validate_cover_dimensions(width: int, height: int) -> None:
+    if (
+        width <= 0
+        or height <= 0
+        or width > MAX_IMAGE_WIDTH
+        or height > MAX_IMAGE_HEIGHT
+        or width * height > MAX_IMAGE_PIXELS
+    ):
+        raise ValueError(
+            "cover image dimensions exceed the configured image limits "
+            f"({MAX_IMAGE_WIDTH}x{MAX_IMAGE_HEIGHT}, {MAX_IMAGE_PIXELS} pixels)"
+        )
 
 
 def _same_asset_metadata(left: AssetMetadata, right: AssetMetadata) -> bool:

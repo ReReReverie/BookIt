@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
 from itertools import pairwise
@@ -46,12 +46,8 @@ from ..domain.models import (
 )
 from .artifact import AnalysisAsset, PdfAnalysisArtifact, PdfPageArtifact
 from .rendering import (
-    THUMBNAIL_MAX_HEIGHT,
-    THUMBNAIL_MAX_PIXELS,
-    THUMBNAIL_MAX_WIDTH,
     crop_page_image,
     encode_png,
-    make_thumbnail,
     render_bounded_page,
 )
 from .text import (
@@ -151,6 +147,7 @@ class _RenderOutput:
     pages: tuple[PageAnalysis, ...]
     assets: tuple[AnalysisAsset, ...]
     page_artifacts: tuple[PdfPageArtifact, ...]
+    cover_asset_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,8 +162,8 @@ class PdfProjectAnalyzer(ProjectAnalyzer):
 
     ``analyze`` returns the domain result required by :class:`ProjectAnalyzer`.
     Call ``analyze_artifact`` when the composition root also needs the
-    in-memory image payloads and bounded preview thumbnails for explicit
-    transaction staging.
+    in-memory image payloads for explicit transaction staging.  Cover previews
+    are generated later, on demand, from the selected cover asset.
     """
 
     def analyze(
@@ -260,7 +257,11 @@ class PdfProjectAnalyzer(ProjectAnalyzer):
             project_id=project_id,
             source_path=str(path),
             source_fingerprint=fingerprint,
-            metadata=metadata,
+            metadata=(
+                metadata
+                if rendered.cover_asset_id is None
+                else replace(metadata, cover_asset_id=rendered.cover_asset_id)
+            ),
             page_analyses=rendered.pages,
             chapters=chapters,
             warnings=warnings,
@@ -347,14 +348,16 @@ class PdfProjectAnalyzer(ProjectAnalyzer):
                 pages: list[PageAnalysis] = []
                 assets: list[AnalysisAsset] = []
                 page_artifacts: list[PdfPageArtifact] = []
+                cover_asset_id: str | None = None
                 for plan in page_plans:
                     _check_cancelled(cancellation)
                     pdfium_page = document.get_page(plan.page_index)
                     try:
-                        page_analysis, page_assets, thumbnail = _render_page_plan(
+                        page_analysis, page_assets, page_cover_asset_id = _render_page_plan(
                             pdfium_page,
                             plan,
                             options,
+                            is_cover_page=collect_assets and plan.page_index == 0,
                             cancellation=cancellation,
                         )
                     except (CancellationRequested, DomainOperationError):
@@ -366,10 +369,12 @@ class PdfProjectAnalyzer(ProjectAnalyzer):
                     finally:
                         pdfium_page.close()
                     pages.append(page_analysis)
+                    if page_cover_asset_id is not None:
+                        cover_asset_id = page_cover_asset_id
                     if collect_assets:
                         assets.extend(page_assets)
                         page_artifacts.append(
-                            PdfPageArtifact(plan.page_index, page_analysis, thumbnail)
+                            PdfPageArtifact(plan.page_index, page_analysis)
                         )
                     _report(
                         progress,
@@ -378,7 +383,12 @@ class PdfProjectAnalyzer(ProjectAnalyzer):
                         f"Rendered page {plan.page_index + 1} of {len(page_plans)}",
                         current_page_index=plan.page_index,
                     )
-                return _RenderOutput(tuple(pages), tuple(assets), tuple(page_artifacts))
+                return _RenderOutput(
+                    tuple(pages),
+                    tuple(assets),
+                    tuple(page_artifacts),
+                    cover_asset_id,
+                )
         except _ProgressCallbackFailure as failure:
             failure.reraise_original()
         except (CancellationRequested, DomainOperationError):
@@ -401,10 +411,13 @@ def _render_page_plan(
     plan: _PagePlan,
     options: AnalysisOptions,
     *,
+    is_cover_page: bool,
     cancellation: CancellationToken | None,
-) -> tuple[PageAnalysis, tuple[AnalysisAsset, ...], AnalysisAsset]:
+) -> tuple[PageAnalysis, tuple[AnalysisAsset, ...], str | None]:
     needs_full_render = (
-        plan.needs_full_page_render or plan.classification is PageClassification.MIXED
+        is_cover_page
+        or plan.needs_full_page_render
+        or plan.classification is PageClassification.MIXED
     )
     if not needs_full_render:
         return _assemble_rendered_page(
@@ -412,6 +425,7 @@ def _render_page_plan(
             plan,
             options,
             full_render=None,
+            is_cover_page=False,
             cancellation=cancellation,
         )
 
@@ -430,6 +444,7 @@ def _render_page_plan(
             plan,
             options,
             full_render=full_render,
+            is_cover_page=is_cover_page,
             cancellation=cancellation,
         )
 
@@ -440,30 +455,12 @@ def _assemble_rendered_page(
     options: AnalysisOptions,
     *,
     full_render: Image.Image | None,
+    is_cover_page: bool,
     cancellation: CancellationToken | None,
-) -> tuple[PageAnalysis, tuple[AnalysisAsset, ...], AnalysisAsset]:
-    if full_render is not None:
-        thumbnail_image = make_thumbnail(full_render)
-    else:
-        thumbnail_image = render_bounded_page(
-            pdfium_page,
-            plan.width,
-            plan.height,
-            dpi=options.render_dpi,
-            max_width=min(options.max_image_width, THUMBNAIL_MAX_WIDTH),
-            max_height=min(options.max_image_height, THUMBNAIL_MAX_HEIGHT),
-            max_pixels=min(options.max_image_pixels, THUMBNAIL_MAX_PIXELS),
-        )
-
-    with _owned_image(thumbnail_image):
-        thumbnail = AnalysisAsset(
-            asset_id=f"thumbnail-page-{plan.page_index}",
-            mime_type="image/png",
-            data=encode_png(thumbnail_image),
-        )
-
+) -> tuple[PageAnalysis, tuple[AnalysisAsset, ...], str | None]:
     warnings = list(plan.warnings)
     assets: list[AnalysisAsset] = []
+    cover_asset_id: str | None = None
     content_candidates: list[tuple[float, float, int, Any]] = []
     final_classification = plan.classification
     final_has_text_layer = plan.has_text_layer
@@ -471,12 +468,21 @@ def _assemble_rendered_page(
 
     if plan.classification is PageClassification.IMAGE:
         assert full_render is not None
+        full_page_data = encode_png(full_render)
         full_asset = AnalysisAsset(
             asset_id=f"page-{plan.page_index}-full-page",
             mime_type="image/png",
-            data=encode_png(full_render),
+            data=full_page_data,
         )
         assets.append(full_asset)
+        if is_cover_page:
+            cover_asset = AnalysisAsset(
+                asset_id="cover-page-0",
+                mime_type="image/png",
+                data=full_page_data,
+            )
+            assets.append(cover_asset)
+            cover_asset_id = cover_asset.asset_id
         content_candidates.append(
             (
                 0.0,
@@ -501,6 +507,16 @@ def _assemble_rendered_page(
             )
         )
     else:
+        if is_cover_page:
+            assert full_render is not None
+            cover_asset = AnalysisAsset(
+                asset_id="cover-page-0",
+                mime_type="image/png",
+                data=encode_png(full_render),
+            )
+            assets.append(cover_asset)
+            cover_asset_id = cover_asset.asset_id
+
         for draft_index, draft in enumerate(plan.text_drafts):
             content_candidates.append((draft.top, draft.left, 0, (draft_index, draft)))
 
@@ -594,7 +610,7 @@ def _assemble_rendered_page(
         has_text_layer=final_has_text_layer,
         text_character_count=text_character_count,
     )
-    return page, tuple(assets), thumbnail
+    return page, tuple(assets), cover_asset_id
 
 
 @contextmanager

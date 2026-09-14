@@ -1,4 +1,4 @@
-"""Composition root for the offline PDF-to-EPUB desktop application."""
+"""Composition root for the offline multi-book PDF-to-EPUB desktop app."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .application.queue import QueueApplicationFacade, QueueDependencies
 from .domain.contracts import ProjectRepository
-from .infrastructure.external_open import open_file, open_folder
 from .infrastructure.paths import ApplicationPathError, ApplicationPaths
 from .persistence.filesystem import LocalProjectRepository
 from .ui.controller import MainWindowController
@@ -25,13 +25,11 @@ class ApplicationNotReadyError(ApplicationStartupError):
 
 
 def clear_persisted_projects(repository: ProjectRepository) -> tuple[str, ...]:
-    """Remove all saved conversion sessions owned by ``repository``.
+    """Clear interrupted conversion-session state owned by ``repository``.
 
-    The desktop workflow is intentionally single-use: project manifests,
-    drafts, and extracted assets are a transient session cache rather than a
-    history.  This helper only uses the repository boundary, so deletion is
-    scoped by the repository's own path and reparse-point safeguards.  Source
-    PDFs and exported EPUBs are never passed to this operation.
+    Startup cleanup intentionally happens before the first window is shown.
+    Repository deletion is scoped to BookIt's own project tree, so source PDFs
+    and user-selected EPUB destinations remain untouched.
     """
 
     project_ids = tuple(repository.list_project_ids())
@@ -47,7 +45,7 @@ class ApplicationRuntime:
     qt_application: Any
     window: Any
     controller: MainWindowController
-    facade: Any
+    facade: QueueApplicationFacade
     scheduler: Any
     repository: Any
     paths: ApplicationPaths
@@ -59,16 +57,25 @@ class ApplicationRuntime:
 
         return self.qt_application
 
+    @property
+    def queue(self) -> QueueApplicationFacade:
+        """Readable alias for the user-facing queue facade."""
+
+        return self.facade
+
     def close(self) -> None:
-        """Stop accepting work and wait for worker cleanup after Qt exits."""
+        """Cooperatively close the queue, then stop scheduler resources."""
 
         if self._closed:
             return
         self._closed = True
         try:
-            close = getattr(self.scheduler, "close", None)
-            if callable(close):
-                close(wait=True)
+            try:
+                self.controller.close(wait=True)
+            finally:
+                close_scheduler = getattr(self.scheduler, "close", None)
+                if callable(close_scheduler):
+                    close_scheduler(wait=True)
         finally:
             try:
                 clear_persisted_projects(self.repository)
@@ -78,16 +85,6 @@ class ApplicationRuntime:
                     f"cache on close: {error}",
                     file=sys.stderr,
                 )
-
-
-class _ExternalOpener:
-    """Inject the platform shell helpers without coupling the UI to Win32."""
-
-    def open_file(self, path: str) -> None:
-        open_file(path)
-
-    def open_folder(self, path: str) -> None:
-        open_folder(path)
 
 
 def _application_icon_path() -> Path:
@@ -106,14 +103,17 @@ def build_application(
     validator: Any | None = None,
     scheduler: Any | None = None,
     opener: Any | None = None,
+    queue_facade: QueueApplicationFacade | None = None,
 ) -> ApplicationRuntime:
-    """Compose QApplication, adapters, facade, controller, and main window.
+    """Compose QApplication, queue dependencies, controller, and main window.
 
-    Dependencies are injectable for headless composition tests.  The normal
-    executable path supplies the concrete local filesystem, PDF, EPUB, and Qt
-    adapters without creating any network or account integrations.
+    Concrete adapters are imported lazily so headless callers can still import
+    the package and inject fakes. ``queue_facade`` is an optional injection
+    point for composition tests; normal launches create it from explicit
+    ``QueueDependencies``.
     """
 
+    owned_facade: QueueApplicationFacade | None = None
     try:
         require_qt()
     except QtUnavailableError as error:
@@ -139,13 +139,16 @@ def build_application(
         resolved_paths.ensure_directories()
     except ApplicationPathError as error:
         raise ApplicationStartupError(
-            f"Could not initialize local project directories under "
+            "Could not initialize local project directories under "
             f"{resolved_paths.application_root}: {error}"
         ) from error
 
     qt_application: Any = QtWidgets.QApplication.instance()
     if qt_application is None:
-        qt_arguments = [sys.argv[0], *(list(arguments) if arguments is not None else sys.argv[1:])]
+        qt_arguments = [
+            sys.argv[0],
+            *(list(arguments) if arguments is not None else sys.argv[1:]),
+        ]
         qt_application = QtWidgets.QApplication(qt_arguments)
 
     icon_path = _application_icon_path()
@@ -154,11 +157,9 @@ def build_application(
         if not application_icon.isNull():
             qt_application.setWindowIcon(application_icon)
 
-    created_scheduler: Any | None = None
     try:
         if repository is None:
             repository = LocalProjectRepository(projects_root=resolved_paths.projects_dir)
-
         try:
             clear_persisted_projects(repository)
         except Exception as error:
@@ -167,55 +168,80 @@ def build_application(
                 f"{resolved_paths.projects_dir}: {error}"
             ) from error
 
-        if analyzer is None or exporter is None or validator is None:
-            try:
-                from .analysis.pdf_analyzer import PdfProjectAnalyzer
-                from .epub.exporter import EpubExporter
-                from .epub.validator import EpubStructuralValidator
-            except ImportError as error:
-                raise ApplicationStartupError(
-                    "A PDF/EPUB runtime dependency is unavailable. Install the "
-                    'project dependencies with `python -m pip install -e ".[dev]"`.'
-                ) from error
-            analyzer = analyzer if analyzer is not None else PdfProjectAnalyzer()
-            exporter = exporter if exporter is not None else EpubExporter()
-            validator = validator if validator is not None else EpubStructuralValidator()
+        if queue_facade is None:
+            if analyzer is None or exporter is None or validator is None:
+                try:
+                    from .analysis.pdf_analyzer import PdfProjectAnalyzer
+                    from .epub.exporter import EpubExporter
+                    from .epub.validator import EpubStructuralValidator
+                except ImportError as error:
+                    raise ApplicationStartupError(
+                        "A PDF/EPUB runtime dependency is unavailable. Install the "
+                        'project dependencies with `python -m pip install -e ".[dev]"`.'
+                    ) from error
+                analyzer = analyzer if analyzer is not None else PdfProjectAnalyzer()
+                exporter = exporter if exporter is not None else EpubExporter()
+                validator = validator if validator is not None else EpubStructuralValidator()
+
+            dependencies = QueueDependencies(
+                analyzer=analyzer,
+                exporter=exporter,
+                validator=validator,
+                repository=repository,
+            )
+            queue_facade = QueueApplicationFacade(dependencies)
+            owned_facade = queue_facade
 
         if scheduler is None:
-            from .application.scheduler import QtOperationScheduler
+            # A facade injected by a test may not expose a scheduler. Runtime
+            # cleanup still has a stable no-op resource to close.
+            scheduler = _NoopScheduler()
 
-            scheduler = QtOperationScheduler()
-            created_scheduler = scheduler
+        del opener  # the queue workspace has no shell-opening actions
 
-        if opener is None:
-            opener = _ExternalOpener()
-
-        from .application.facade import ApplicationFacade
         from .ui.widgets import create_main_window
 
-        facade = ApplicationFacade(repository, analyzer, exporter, validator)
-        controller = MainWindowController(facade, scheduler, opener=opener)
+        controller = MainWindowController(queue_facade)
         window = create_main_window(controller)
         window.show()
         return ApplicationRuntime(
             qt_application=qt_application,
             window=window,
             controller=controller,
-            facade=facade,
+            facade=queue_facade,
             scheduler=scheduler,
             repository=repository,
             paths=resolved_paths,
         )
     except ApplicationStartupError:
-        if created_scheduler is not None:
-            created_scheduler.close(wait=True)
+        _close_startup_facade(owned_facade)
         raise
     except Exception as error:
-        if created_scheduler is not None:
-            created_scheduler.close(wait=True)
+        _close_startup_facade(owned_facade)
         raise ApplicationStartupError(
             f"Could not start the PDF-to-EPUB application: {error}"
         ) from error
+
+
+def _close_startup_facade(facade: QueueApplicationFacade | None) -> None:
+    """Drain a queue created during startup when window composition fails."""
+
+    if facade is None:
+        return
+    try:
+        facade.close(wait=True)
+    except Exception as error:  # noqa: BLE001 - preserve the startup failure
+        print(
+            f"PDF-to-EPUB Converter could not close its startup queue: {error}",
+            file=sys.stderr,
+        )
+
+
+class _NoopScheduler:
+    """Fallback resource for an injected facade that owns its own executor."""
+
+    def close(self, *, wait: bool = True) -> None:
+        del wait
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

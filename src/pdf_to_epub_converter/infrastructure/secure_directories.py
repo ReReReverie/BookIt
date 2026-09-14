@@ -18,7 +18,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Final, Self
+from typing import Any, ClassVar, Final, Self
 
 from . import path_safety
 
@@ -652,7 +652,7 @@ if os.name == "nt":
         ]
 
     class _IoStatusUnion(ctypes.Union):
-        _fields_ = [  # ctypes requires this mutable class descriptor.
+        _fields_: ClassVar[Any] = [
             ("status", ctypes.c_long),
             ("pointer", wintypes.LPVOID),
         ]

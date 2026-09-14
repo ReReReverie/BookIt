@@ -288,12 +288,13 @@ def test_image_asset_references_require_image_mime_and_consistency() -> None:
     with pytest.raises(ValueError, match="consistent image MIME type"):
         ConversionProject(project_id="project-1", page_analyses=[first_page, second_page])
 
-    with pytest.raises(ValueError, match="cover_asset_id must reference"):
-        ConversionProject(
-            project_id="project-1",
-            metadata=BookMetadata(cover_asset_id="not-referenced"),
-            page_analyses=[first_page],
-        )
+    standalone_cover = ConversionProject(
+        project_id="project-1",
+        metadata=BookMetadata(cover_asset_id="standalone-cover"),
+        page_analyses=[first_page],
+    )
+    assert standalone_cover.cover_asset_id == "standalone-cover"
+    assert standalone_cover.asset_ids == ("shared", "standalone-cover")
 
     project = ConversionProject(
         project_id="project-1",

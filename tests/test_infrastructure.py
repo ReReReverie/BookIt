@@ -100,6 +100,27 @@ def test_cancellation_source_is_a_domain_token_and_cancel_is_single_winner() -> 
     assert not source.cancel()
 
 
+@pytest.mark.skipif(not qt_available(), reason="PySide6 is unavailable")
+def test_task_runner_close_cancels_outstanding_operation_before_waiting() -> None:
+    runner = TaskRunner()
+    started = threading.Event()
+
+    def operation(token: CancellationToken, _progress: ProgressReporter) -> object:
+        started.set()
+        while True:
+            token.raise_if_cancelled()
+
+    handle = runner.submit(operation)
+    assert started.wait(timeout=5)
+
+    runner.close(wait=True)
+
+    assert handle.done
+    assert handle.state is TaskState.CANCELLED
+    with pytest.raises(CancellationRequested):
+        handle.result()
+
+
 def test_analysis_progress_never_regresses_when_adapter_reports_old_units() -> None:
     updates: list[int] = []
     aggregator = AnalysisProgressAggregator(

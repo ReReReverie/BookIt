@@ -6,9 +6,11 @@ import base64
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from pdf_to_epub_converter.domain import (
     AssetMetadata,
@@ -142,6 +144,7 @@ def image_page(
     page_index: int,
     asset_id: str,
     *,
+    alt_text: str | None = None,
     landscape: bool = False,
     page_width: float | None = None,
     page_height: float | None = None,
@@ -150,7 +153,13 @@ def image_page(
         page_index=page_index,
         classification=PageClassification.IMAGE,
         content_blocks=[
-            ImageBlock(asset_id, is_full_page=True, mime_type="image/png", reading_order=0),
+            ImageBlock(
+                asset_id,
+                is_full_page=True,
+                mime_type="image/png",
+                alt_text=alt_text,
+                reading_order=0,
+            ),
             PageBreakBlock(reading_order=1),
         ],
         warnings=[
@@ -164,6 +173,15 @@ def image_page(
 
 def asset(asset_id: str, data: bytes = PNG_DATA) -> tuple[AssetMetadata, bytes]:
     return compute_asset_metadata(asset_id, data, "image/png"), data
+
+
+def sized_png(width: int, height: int) -> bytes:
+    """Return a valid RGB PNG with dimensions useful for viewport assertions."""
+
+    output = BytesIO()
+    with Image.new("RGB", (width, height), (32, 64, 96)) as image:
+        image.save(output, format="PNG")
+    return output.getvalue()
 
 
 def complete_project(
@@ -450,7 +468,9 @@ def test_text_project_has_selectable_xhtml_and_deterministic_gap_navigation(tmp_
         ]
 
 
-def test_image_fallback_cover_and_fixed_layout_are_emitted(tmp_path: Path) -> None:
+def test_image_fallback_body_is_reflowable_while_cover_remains_fixed_layout(
+    tmp_path: Path,
+) -> None:
     project = complete_project(
         "image-project",
         [image_page(0, "cover", landscape=True)],
@@ -465,15 +485,26 @@ def test_image_fallback_cover_and_fixed_layout_are_emitted(tmp_path: Path) -> No
     with zipfile.ZipFile(output) as archive:
         opf = archive.read("OEBPS/content.opf")
         package = ET.fromstring(opf)
-        chapter = archive.read("OEBPS/chapters/section-001.xhtml")
+        chapter = ET.fromstring(archive.read("OEBPS/chapters/section-001.xhtml"))
         cover = ET.fromstring(archive.read("OEBPS/cover.xhtml"))
         navigation = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
         assert b'properties="cover-image"' in opf
         assert b'name="cover"' in opf
-        assert b'property="rendition:layout">pre-paginated' in opf
+        assert b'property="rendition:layout">pre-paginated' not in opf
         assert b'properties="rendition:layout-pre-paginated"' in opf
-        assert b"full-page-image" in chapter
-        assert b"../images/cover.png" in chapter
+        assert chapter.attrib["class"] == "reflowable"
+        chapter_body = chapter.find(f"{{{XHTML_NAMESPACE}}}body")
+        assert chapter_body is not None
+        assert chapter_body.attrib["class"] == "reflowable"
+        chapter_viewport = next(
+            element
+            for element in chapter.iter(f"{{{XHTML_NAMESPACE}}}meta")
+            if element.attrib.get("name") == "viewport"
+        )
+        assert chapter_viewport.attrib["content"] == "width=device-width, initial-scale=1"
+        chapter_image = chapter.find(f".//{{{XHTML_NAMESPACE}}}img")
+        assert chapter_image is not None
+        assert chapter_image.attrib["src"] == "../images/cover.png"
         assert "OEBPS/cover.xhtml" in archive.namelist()
         cover_viewport = next(
             element
@@ -493,6 +524,12 @@ def test_image_fallback_cover_and_fixed_layout_are_emitted(tmp_path: Path) -> No
             "linear": "no",
             "properties": "rendition:layout-pre-paginated",
         }
+        body_itemref = next(
+            itemref
+            for itemref in spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
+            if itemref.attrib.get("idref") == "section-001"
+        )
+        assert body_itemref.attrib == {"idref": "section-001"}
         landmarks = next(
             element
             for element in navigation.iter(f"{{{XHTML_NAMESPACE}}}nav")
@@ -504,6 +541,92 @@ def test_image_fallback_cover_and_fixed_layout_are_emitted(tmp_path: Path) -> No
             "href": "cover.xhtml",
         }
         assert cover_link.text == "Cover"
+
+
+def test_standalone_cover_is_exported_with_image_viewport_and_landmark(
+    tmp_path: Path,
+) -> None:
+    cover_data = sized_png(901, 1401)
+    project = complete_project(
+        "standalone-cover-project",
+        [text_page(0, "Body text remains selectable")],
+        book_metadata=metadata(cover_asset_id="custom-cover"),
+    )
+    output = tmp_path / "standalone-cover.epub"
+
+    result = export_with_real_validator(
+        project,
+        reader_for(project, asset("custom-cover", cover_data)),
+        output,
+    )
+
+    assert result.succeeded
+    assert EpubStructuralValidator().validate(str(output)) == ()
+    with zipfile.ZipFile(output) as archive:
+        names = archive.namelist()
+        assert "OEBPS/cover.xhtml" in names
+        assert "OEBPS/chapters/section-001.xhtml" in names
+        chapter = archive.read("OEBPS/chapters/section-001.xhtml")
+        assert b"Body text remains selectable" in chapter
+        assert b"custom-cover" not in chapter
+
+        package = ET.fromstring(archive.read("OEBPS/content.opf"))
+        manifest = package.find(f"{{{OPF_NAMESPACE}}}manifest")
+        spine = package.find(f"{{{OPF_NAMESPACE}}}spine")
+        assert manifest is not None
+        assert spine is not None
+        cover_image = next(
+            item
+            for item in manifest.findall(f"{{{OPF_NAMESPACE}}}item")
+            if "cover-image" in item.attrib.get("properties", "").split()
+        )
+        assert cover_image.attrib["media-type"] in {"image/jpeg", "image/png"}
+        assert cover_image.attrib["href"].startswith("images/cover.")
+        cover_page = next(
+            item
+            for item in manifest.findall(f"{{{OPF_NAMESPACE}}}item")
+            if item.attrib.get("id") == "cover-page"
+        )
+        assert cover_page.attrib == {
+            "id": "cover-page",
+            "href": "cover.xhtml",
+            "media-type": "application/xhtml+xml",
+        }
+        cover_itemref = next(
+            itemref
+            for itemref in spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
+            if itemref.attrib.get("idref") == "cover-page"
+        )
+        assert cover_itemref.attrib == {
+            "idref": "cover-page",
+            "linear": "no",
+            "properties": "rendition:layout-pre-paginated",
+        }
+
+        cover = ET.fromstring(archive.read("OEBPS/cover.xhtml"))
+        viewport = next(
+            element
+            for element in cover.iter(f"{{{XHTML_NAMESPACE}}}meta")
+            if element.attrib.get("name") == "viewport"
+        )
+        assert viewport.attrib["content"] == "width=901, height=1401"
+        cover_image_href = cover.find(
+            f".//{{{XHTML_NAMESPACE}}}img"
+        )
+        assert cover_image_href is not None
+        assert cover_image_href.attrib["src"] == cover_image.attrib["href"]
+
+        navigation = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
+        landmarks = next(
+            element
+            for element in navigation.iter(f"{{{XHTML_NAMESPACE}}}nav")
+            if element.attrib.get(f"{{{EPUB_NAMESPACE}}}type") == "landmarks"
+        )
+        cover_link = next(landmarks.iter(f"{{{XHTML_NAMESPACE}}}a"))
+        assert cover_link.attrib == {
+            f"{{{EPUB_NAMESPACE}}}type": "cover",
+            "href": "cover.xhtml",
+        }
 
 
 def test_validator_reports_unreachable_nonlinear_cover(tmp_path: Path) -> None:
@@ -613,7 +736,7 @@ def test_nonlinear_spine_reachability_uses_rooted_document_graph(
     assert unreachable_paths == expected_unreachable
 
 
-def test_multipage_fixed_section_creates_one_spine_document_per_page(
+def test_all_image_section_creates_one_reflowable_spine_document_per_page(
     tmp_path: Path,
 ) -> None:
     pages = [
@@ -654,23 +777,20 @@ def test_multipage_fixed_section_creates_one_spine_document_per_page(
         }
         itemrefs = spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
         assert len(itemrefs) == 3
-        assert [itemref.attrib.get("properties") for itemref in itemrefs] == [
-            "rendition:layout-pre-paginated page-spread-left",
-            "rendition:layout-pre-paginated page-spread-right",
-            "rendition:layout-pre-paginated page-spread-left",
+        assert [itemref.attrib for itemref in itemrefs] == [
+            {"idref": "section-001"},
+            {"idref": "section-002"},
+            {"idref": "section-003"},
         ]
+        metadata_element = package.find(f"{{{OPF_NAMESPACE}}}metadata")
+        assert metadata_element is not None
+        assert not any(
+            element.attrib.get("property") == "rendition:layout"
+            for element in metadata_element
+        )
 
-        expected_viewports = [
-            "width=600, height=800",
-            "width=1200, height=600",
-            "width=700, height=900",
-        ]
         document_hrefs: list[str] = []
-        for itemref, expected_viewport in zip(
-            itemrefs,
-            expected_viewports,
-            strict=True,
-        ):
+        for itemref in itemrefs:
             document_href = manifest_hrefs[itemref.attrib["idref"]]
             document_hrefs.append(document_href)
             document = ET.fromstring(archive.read(f"OEBPS/{document_href}"))
@@ -681,7 +801,11 @@ def test_multipage_fixed_section_creates_one_spine_document_per_page(
                 for element in document.iter(f"{{{XHTML_NAMESPACE}}}meta")
                 if element.attrib.get("name") == "viewport"
             )
-            assert viewport.attrib["content"] == expected_viewport
+            assert viewport.attrib["content"] == "width=device-width, initial-scale=1"
+            assert document.attrib["class"] == "reflowable"
+            body = document.find(f"{{{XHTML_NAMESPACE}}}body")
+            assert body is not None
+            assert body.attrib["class"] == "reflowable"
 
         navigation = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
         toc = next(
@@ -752,7 +876,85 @@ def test_multipage_reflowable_section_flows_through_one_spine_document(
         ]
 
 
-def test_mixed_layout_uses_fixed_layout_property_on_spine_itemref(tmp_path: Path) -> None:
+def test_text_image_text_spine_remains_ordered_and_navigable(tmp_path: Path) -> None:
+    project = complete_project(
+        "text-image-text-project",
+        [
+            text_page(0, "Before the image"),
+            image_page(1, "middle-image", alt_text="A navigable illustration"),
+            text_page(2, "After the image"),
+        ],
+        chapters=[ChapterDefinition("Mixed chapter", 0, 2)],
+    )
+    output = tmp_path / "text-image-text.epub"
+
+    result = export_with_real_validator(
+        project,
+        reader_for(project, asset("middle-image")),
+        output,
+    )
+
+    assert result.succeeded
+    assert EpubStructuralValidator().validate(str(output)) == ()
+    with zipfile.ZipFile(output) as archive:
+        package = ET.fromstring(archive.read("OEBPS/content.opf"))
+        manifest = package.find(f"{{{OPF_NAMESPACE}}}manifest")
+        spine = package.find(f"{{{OPF_NAMESPACE}}}spine")
+        assert manifest is not None
+        assert spine is not None
+        manifest_hrefs = {
+            item.attrib["id"]: item.attrib["href"]
+            for item in manifest.findall(f"{{{OPF_NAMESPACE}}}item")
+        }
+        itemrefs = spine.findall(f"{{{OPF_NAMESPACE}}}itemref")
+        assert [itemref.attrib for itemref in itemrefs] == [
+            {"idref": "section-001"},
+            {"idref": "section-002"},
+            {"idref": "section-003"},
+        ]
+
+        document_hrefs = [manifest_hrefs[itemref.attrib["idref"]] for itemref in itemrefs]
+        documents = [
+            ET.fromstring(archive.read(f"OEBPS/{document_href}"))
+            for document_href in document_hrefs
+        ]
+        for document in documents:
+            assert document.attrib["class"] == "reflowable"
+            viewport = next(
+                element
+                for element in document.iter(f"{{{XHTML_NAMESPACE}}}meta")
+                if element.attrib.get("name") == "viewport"
+            )
+            assert viewport.attrib["content"] == "width=device-width, initial-scale=1"
+
+        image_document = documents[1]
+        figure = image_document.find(f".//{{{XHTML_NAMESPACE}}}figure")
+        image = image_document.find(f".//{{{XHTML_NAMESPACE}}}img")
+        assert figure is not None
+        assert figure.attrib == {"class": "full-page-image"}
+        assert image is not None
+        assert image.attrib == {
+            "src": "../images/asset-001.png",
+            "alt": "A navigable illustration",
+        }
+
+        navigation = ET.fromstring(archive.read("OEBPS/nav.xhtml"))
+        page_list = next(
+            element
+            for element in navigation.iter(f"{{{XHTML_NAMESPACE}}}nav")
+            if element.attrib[f"{{{EPUB_NAMESPACE}}}type"] == "page-list"
+        )
+        assert [
+            link.attrib["href"]
+            for link in page_list.iter(f"{{{XHTML_NAMESPACE}}}a")
+        ] == [
+            "chapters/section-001.xhtml#page-0001",
+            "chapters/section-002.xhtml#page-0002",
+            "chapters/section-003.xhtml#page-0003",
+        ]
+
+
+def test_mixed_layout_keeps_image_document_reflowable(tmp_path: Path) -> None:
     project = complete_project(
         "mixed-layout-project",
         [text_page(0), image_page(1, "fixed-image")],
@@ -791,7 +993,7 @@ def test_mixed_layout_uses_fixed_layout_property_on_spine_itemref(tmp_path: Path
     }
     assert itemrefs == {
         "section-001": None,
-        "section-002": "rendition:layout-pre-paginated page-spread-right",
+        "section-002": None,
     }
 
 

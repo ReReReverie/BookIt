@@ -125,6 +125,29 @@ def test_spec_targets_live_entry_and_portable_collection() -> None:
         assert excluded_family in spec
 
 
+def test_spec_pins_one_pyside6_vc_runtime_family() -> None:
+    spec = _read(PACKAGING_ROOT / "pdf_to_epub_converter.spec")
+
+    assert "VC_RUNTIME_DLL_NAMES" in spec
+    assert "_pin_pyside6_vc_runtime_family" in spec
+    assert "_is_external_icu_entry" in spec
+    assert "icuuc.dll" in spec
+    assert "analysis.binaries[:]" in spec
+    assert "analysis.datas[:]" in spec
+
+
+def test_entrypoint_composes_the_queue_facade() -> None:
+    """The packaged entry must launch the batch workspace, not the old wizard."""
+
+    app_source = _read(PROJECT_ROOT / "src" / "pdf_to_epub_converter" / "app.py")
+
+    assert "QueueApplicationFacade" in app_source
+    assert "QueueDependencies" in app_source
+    assert "from .application.facade import" not in app_source
+    assert "clear_persisted_projects(repository)" in app_source
+    assert "MainWindowController(queue_facade)" in app_source
+
+
 def test_packaging_files_do_not_embed_this_workspace_path() -> None:
     workspace_path = str(PROJECT_ROOT).casefold()
     owned_files = [
@@ -156,6 +179,80 @@ def test_release_workflow_uses_current_windows_runner() -> None:
     assert "runs-on: windows-2025" in workflow
     assert "runs-on: windows-2022" not in workflow
     assert 'python-version: "3.14"' in workflow
+
+
+def test_release_workflow_triggers_main_push_and_optional_dispatch() -> None:
+    workflow = _read(RELEASE_WORKFLOW)
+    event_block = workflow.split("\npermissions:", 1)[0]
+
+    assert re.search(r"(?m)^  push:\s*$", event_block)
+    assert re.search(r"(?ms)^  push:\s*\n\s+branches:\s*\n\s+- main\s*$", event_block)
+    assert "tags:" not in event_block
+    assert "  workflow_dispatch:" in event_block
+
+    dispatch_block = event_block.split("  workflow_dispatch:", 1)[1]
+    release_tag_block = dispatch_block.split("      release_tag:", 1)[1].split(
+        "      release_title:",
+        1,
+    )[0]
+    release_title_block = dispatch_block.split("      release_title:", 1)[1].split(
+        "      prerelease:",
+        1,
+    )[0]
+    prerelease_block = dispatch_block.split("      prerelease:", 1)[1]
+
+    assert "required: false" in release_tag_block
+    assert 'default: ""' in release_tag_block
+    assert "Optional stable semantic version or tag" in release_tag_block
+    assert "required: false" in release_title_block
+    assert 'default: ""' in release_title_block
+    assert "required: false" in prerelease_block
+    assert "type: boolean" in prerelease_block
+
+
+def test_release_workflow_calculates_next_stable_version_from_remote_tags() -> None:
+    workflow = _read(RELEASE_WORKFLOW)
+
+    assert "group: windows-release" in workflow
+    assert "cancel-in-progress: false" in workflow
+    assert (
+        "RELEASE_TAG_INPUT: ${{ github.event_name == "
+        "'workflow_dispatch' && inputs.release_tag || '' }}"
+    ) in workflow
+    assert (
+        "RELEASE_TITLE_INPUT: ${{ github.event_name == "
+        "'workflow_dispatch' && inputs.release_title || '' }}"
+    ) in workflow
+    assert (
+        "RELEASE_PRERELEASE_INPUT: ${{ github.event_name == "
+        "'workflow_dispatch' && inputs.prerelease || 'false' }}"
+    ) in workflow
+    assert "git fetch --tags --force origin" in workflow
+    assert "git ls-remote --tags --refs origin" in workflow
+    assert "$stableTagPattern = '^v(?<major>" in workflow
+    assert "Sort-Object -Property Major, Minor, Patch -Descending" in workflow
+    assert "($highestStable.Patch + 1)" in workflow
+    assert 'tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]' in workflow
+    assert "release_tag must be a stable semantic version" in workflow
+
+
+def test_release_workflow_publishes_checked_out_asset_after_build() -> None:
+    workflow = _read(RELEASE_WORKFLOW)
+
+    assert "contents: write" in workflow
+    assert "$remoteTagNames -contains $normalizedTag" in workflow
+    assert 'git show-ref --verify --quiet "refs/tags/$normalizedTag"' in workflow
+    assert "git tag $normalizedTag" not in workflow
+    assert "git push origin" not in workflow
+    assert ".\\packaging\\build_windows.ps1" in workflow
+    assert "-ForceOutput" in workflow
+    assert 'PDF_to_EPUB_Converter_{0}_Windows_x64.zip" -f $env:RELEASE_VERSION' in workflow
+    assert "packaged_bundle_audit.json" in workflow
+    assert "packaged_smoke_test.json" in workflow
+    assert "if: steps.package.outcome == 'success'" in workflow
+    assert "SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}" in workflow
+    assert '"--target"' in workflow
+    assert '"--verify-tag"' not in workflow
 
 
 def test_audit_accepts_selective_bundle_and_is_deterministic(tmp_path: Path) -> None:
@@ -217,6 +314,37 @@ def test_audit_enforces_required_plugins(tmp_path: Path) -> None:
     assert report["missing_requirements"] == ["plugin_styles_compatible"]
 
 
+def test_audit_rejects_duplicate_or_nested_vc_runtime(tmp_path: Path) -> None:
+    bundle = _make_bundle(tmp_path)
+    for relative_path in (
+        "_internal/VCRUNTIME140.dll",
+        "_internal/PySide6/VCRUNTIME140.dll",
+    ):
+        runtime = bundle / relative_path
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        runtime.write_bytes(b"runtime")
+
+    completed, report, _text = _run_audit(bundle, tmp_path / "runtime-result.json")
+
+    assert completed.returncode == 1
+    rules = {match["rule"] for match in report["prohibited_rule_matches"]}
+    assert {"duplicate_vc_runtime", "noncanonical_vc_runtime"} <= rules
+
+
+def test_audit_accepts_canonical_vc_runtime(tmp_path: Path) -> None:
+    bundle = _make_bundle(tmp_path)
+    runtime = bundle / "_internal/VCRUNTIME140.dll"
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    runtime.write_bytes(b"runtime")
+
+    completed, report, _text = _run_audit(bundle, tmp_path / "runtime-result.json")
+
+    assert completed.returncode == 0
+    assert report["vc_runtime_matches"]["vcruntime140.dll"] == [
+        "_internal/VCRUNTIME140.dll"
+    ]
+
+
 @pytest.mark.parametrize(
     ("case_name", "relative_path"),
     (
@@ -225,6 +353,7 @@ def test_audit_enforces_required_plugins(tmp_path: Path) -> None:
         ("family", "_internal/PySide6/QtMultimedia.pyd"),
         ("translations", "_internal/PySide6/translations/qtbase.qm"),
         ("plugin", "_internal/PySide6/plugins/platforms/qminimal.dll"),
+        ("external_icu", "_internal/icuuc.dll"),
     ),
 )
 def test_audit_rejects_prohibited_payloads(
@@ -295,7 +424,9 @@ def test_smoke_hook_is_opt_in() -> None:
     smoke_hook = _read(PACKAGING_ROOT / "runtime_hooks" / "smoke_exit.py")
     assert "PDF_TO_EPUB_CONVERTER_SMOKE_TEST" in smoke_hook
     assert "if os.environ.get(_SMOKE_ENV) != \"1\"" in smoke_hook
-    assert "from PySide6 import QtCore, QtGui, QtWidgets" in smoke_hook
+    assert "builtins.__import__" in smoke_hook
+    assert 'sys.modules.get("PySide6.QtCore")' in smoke_hook
+    assert "Do not import PySide6 here" in smoke_hook
     assert "QGuiApplication.platformName" in smoke_hook
     assert "QImage.fromData" in smoke_hook
     assert "QStyleFactory.keys" in smoke_hook

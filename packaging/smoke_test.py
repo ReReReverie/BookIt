@@ -7,10 +7,8 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
-
 
 EXPECTED_DIRECTORIES = (
     Path("PDFToEPUBConverter") / "projects",
@@ -33,6 +31,14 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _text_output(value: object) -> str:
+    """Normalize subprocess output from both completed and timed-out runs."""
+
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return "" if value is None else str(value)
 
 
 def run_smoke_test(
@@ -77,12 +83,12 @@ def run_smoke_test(
         )
     except subprocess.TimeoutExpired as error:
         timed_out = True
-        stdout = error.stdout or ""
-        stderr = error.stderr or ""
+        stdout = _text_output(error.stdout)
+        stderr = _text_output(error.stderr)
         return_code = None
     else:
-        stdout = completed.stdout
-        stderr = completed.stderr
+        stdout = _text_output(completed.stdout)
+        stderr = _text_output(completed.stderr)
         return_code = completed.returncode
 
     combined_output = f"{stdout}\n{stderr}".casefold()
@@ -124,7 +130,7 @@ def main() -> int:
             arguments.local_app_data,
             arguments.timeout_seconds,
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - emit machine-readable smoke evidence
         result = {"passed": False, "error": str(error)}
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")

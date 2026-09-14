@@ -18,6 +18,10 @@ _IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _MIME_TYPE_PATTERN = re.compile(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")
 _SHA256_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 
+# Covers are deliberately narrower than general image blocks.  A cover may be
+# a standalone asset, so callers cannot infer its format from a page block.
+SUPPORTED_COVER_MIME_TYPES = frozenset(("image/jpeg", "image/png"))
+
 MIN_RENDER_DPI = 36
 MAX_RENDER_DPI = 600
 # These limits are deliberately conservative.  Adapters must apply them before
@@ -794,11 +798,15 @@ class ConversionProject:
                     )
 
         cover_asset_id = self.metadata.cover_asset_id
-        if cover_asset_id is not None and cover_asset_id not in mime_by_asset:
-            raise ValueError("cover_asset_id must reference an image block asset")
-        # ImageBlock already enforces image/*; this explicit check documents the
-        # cover contract and protects it if block types are extended.
-        if cover_asset_id is not None and not mime_by_asset[cover_asset_id].startswith("image/"):
+        if cover_asset_id is None:
+            return
+        # A selected cover can be a page image, or a standalone custom/default
+        # asset that is intentionally not part of any page body.  Page image
+        # blocks already enforce image/*; the asset-reader closure validates the
+        # standalone asset's concrete JPEG/PNG MIME type and payload.
+        if cover_asset_id in mime_by_asset and not mime_by_asset[cover_asset_id].startswith(
+            "image/"
+        ):
             raise ValueError("cover_asset_id must reference an image asset")
 
     def _validate_chapters(self) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import traceback
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar, cast
@@ -172,6 +173,7 @@ class TaskHandle[ResultType]:
         self._result: ResultType | None = None
         self._failure: TaskError | None = None
         self._cancellation: TaskCancelled | None = None
+        self._finished_callbacks: list[Callable[[], None]] = []
 
     @property
     def token(self) -> CancellationToken:
@@ -296,8 +298,28 @@ class TaskHandle[ResultType]:
         _emit_safely(self.signals.cancelled, cancellation)
 
     def _mark_finished(self) -> None:
-        self._done.set()
+        with self._state_lock:
+            self._done.set()
+            callbacks = tuple(self._finished_callbacks)
+            self._finished_callbacks.clear()
         _emit_safely(self.signals.finished)
+        for callback in callbacks:
+            with suppress(Exception):
+                callback()
+
+    def _add_finished_callback(self, callback: Callable[[], None]) -> None:
+        """Run a lifecycle callback exactly once when this handle finishes."""
+
+        if not callable(callback):
+            raise TypeError("finished callback must be callable")
+        with self._state_lock:
+            if self._done.is_set():
+                run_now = True
+            else:
+                self._finished_callbacks.append(callback)
+                run_now = False
+        if run_now:
+            callback()
 
 
 if QT_AVAILABLE:
@@ -365,6 +387,7 @@ class TaskRunner:
         self._pool = cast(QThreadPool, pool)
         self._closed = False
         self._lock = threading.Lock()
+        self._handles: set[TaskHandle[Any]] = set()
 
     def submit(
         self,
@@ -387,10 +410,24 @@ class TaskRunner:
             source = CancellationTokenSource()
             signals = TaskSignals()
             handle: TaskHandle[ResultType] = TaskHandle(source, signals)
+            self._handles.add(handle)
+
+            def discard_handle() -> None:
+                self._discard_handle(handle)
+
+            handle._add_finished_callback(discard_handle)
             if configure is not None:
-                configure(handle)
-            runnable = _TaskRunnable(operation, handle)
-            self._pool.start(runnable)
+                try:
+                    configure(handle)
+                except BaseException:
+                    self._handles.discard(handle)
+                    raise
+            try:
+                runnable = _TaskRunnable(operation, handle)
+                self._pool.start(runnable)
+            except BaseException:
+                self._handles.discard(handle)
+                raise
             return handle
 
     def wait_for_done(self, timeout: int | None = None) -> None:
@@ -404,14 +441,29 @@ class TaskRunner:
             self._pool.waitForDone(timeout)
 
     def close(self, *, wait: bool = True) -> None:
-        """Stop accepting work and optionally wait for queued operations."""
+        """Cancel outstanding work, stop submissions, and optionally wait.
+
+        Cancellation is requested before waiting so queued or in-flight
+        operations can release source readers, temporary workspaces, and
+        repository transactions cooperatively instead of making shutdown
+        depend on an operation's natural completion time.
+        """
 
         with self._lock:
+            already_closed = self._closed
             self._closed = True
+            handles = tuple(self._handles)
+        if not already_closed:
+            for handle in handles:
+                handle.cancel()
         if wait:
             self.wait_for_done()
 
     shutdown = close
+
+    def _discard_handle(self, handle: TaskHandle[Any]) -> None:
+        with self._lock:
+            self._handles.discard(handle)
 
 
 BackgroundTaskRunner = TaskRunner

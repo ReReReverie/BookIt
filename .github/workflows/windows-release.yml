@@ -1,12 +1,16 @@
 name: Create Windows release
-run-name: Release ${{ inputs.release_tag }} from ${{ github.ref_name }}
+run-name: Windows release from ${{ github.ref_name }}
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Semantic version or tag, for example v0.1.0 (the v prefix is optional)"
-        required: true
+        description: "Optional stable semantic version or tag; blank selects the next stable patch"
+        required: false
+        default: ""
         type: string
       release_title:
         description: "Optional GitHub Release title"
@@ -22,6 +26,8 @@ on:
 permissions:
   contents: write
 
+# Release runs are serialized so each run refreshes remote tags and calculates
+# its version after the preceding run has finished publishing or failed.
 concurrency:
   group: windows-release
   cancel-in-progress: false
@@ -88,57 +94,115 @@ jobs:
           & $releasePython -m mypy src
           if ($LASTEXITCODE -ne 0) { throw "Mypy found typing errors." }
 
-      - name: Validate release inputs and reserve the tag
+      - name: Compute and validate release tag
         id: validate
         env:
-          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
-          RELEASE_TITLE_INPUT: ${{ inputs.release_title }}
-          RELEASE_PRERELEASE_INPUT: ${{ inputs.prerelease }}
+          # The event guard keeps workflow_dispatch-only inputs safe on pushes.
+          RELEASE_TAG_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
+          RELEASE_TITLE_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.release_title || '' }}
+          RELEASE_PRERELEASE_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || 'false' }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
 
-          $rawTag = $env:RELEASE_TAG_INPUT.Trim()
-          if ([string]::IsNullOrWhiteSpace($rawTag)) {
-              throw "The release_tag input is required."
-          }
-          if ($rawTag.Length -gt 128) {
-              throw "The release_tag input is too long."
+          $releasePython = (Resolve-Path -LiteralPath ".\packaging\.venv\Scripts\python.exe").Path
+          $isManual = $env:GITHUB_EVENT_NAME -eq "workflow_dispatch"
+          $rawTag = [string]$env:RELEASE_TAG_INPUT
+          $rawTag = $rawTag.Trim()
+
+          $stableTagInputPattern = '^(?:v)?(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+          if ($isManual -and $rawTag.Length -gt 0) {
+              $manualMatch = [regex]::Match(
+                  $rawTag,
+                  $stableTagInputPattern,
+                  [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+              )
+              if (-not $manualMatch.Success) {
+                  throw "release_tag must be a stable semantic version such as v1.2.3 or 1.2.3."
+              }
+              $version = $manualMatch.Groups["version"].Value
           }
 
-          $tagPattern = '^(?:v)?(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$'
-          $tagMatch = [regex]::Match(
-              $rawTag,
-              $tagPattern,
-              [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-          )
-          if (-not $tagMatch.Success) {
-              throw "release_tag must be a semantic version such as v1.2.3 or 1.2.3, with optional pre-release/build metadata."
+          # Refresh origin immediately before reading the remote tag baseline.
+          & git fetch --tags --force origin
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not refresh tags from origin before calculating the release version."
+          }
+          $remoteTagLines = @(& git ls-remote --tags --refs origin)
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not read release tags from origin."
           }
 
-          $version = $tagMatch.Groups["version"].Value
+          $stableTagPattern = '^v(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*)$'
+          $remoteTagNames = @()
+          $stableTags = @()
+          foreach ($line in $remoteTagLines) {
+              $parts = $line -split "`t", 2
+              if ($parts.Count -ne 2) { continue }
+              $remoteRef = $parts[1].Trim()
+              if (-not $remoteRef.StartsWith("refs/tags/", [System.StringComparison]::Ordinal)) {
+                  continue
+              }
+              $tagName = $remoteRef.Substring("refs/tags/".Length)
+              $remoteTagNames += $tagName
+              $stableMatch = [regex]::Match(
+                  $tagName,
+                  $stableTagPattern,
+                  [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+              )
+              if ($stableMatch.Success) {
+                  try {
+                      $stableTags += [pscustomobject]@{
+                          Tag = $tagName
+                          Major = [long]::Parse($stableMatch.Groups["major"].Value)
+                          Minor = [long]::Parse($stableMatch.Groups["minor"].Value)
+                          Patch = [long]::Parse($stableMatch.Groups["patch"].Value)
+                      }
+                  }
+                  catch {
+                      throw "Stable tag '$tagName' contains a numeric component outside the supported range."
+                  }
+              }
+          }
+
+          if (-not $isManual -or [string]::IsNullOrWhiteSpace($rawTag)) {
+              $highestStable = $stableTags |
+                  Sort-Object -Property Major, Minor, Patch -Descending |
+                  Select-Object -First 1
+              if ($null -eq $highestStable) {
+                  $projectVersionOutput = @(& $releasePython -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' 2>&1)
+                  $projectVersionExitCode = $LASTEXITCODE
+                  if ($projectVersionExitCode -ne 0) {
+                      throw "Could not read [project].version from pyproject.toml: $($projectVersionOutput -join ' ')"
+                  }
+                  $version = ($projectVersionOutput | Select-Object -Last 1).ToString().Trim()
+                  if ($version -notmatch '^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$') {
+                      throw "[project].version '$version' is not a stable X.Y.Z version suitable for a release tag."
+                  }
+              }
+              else {
+                  if ($highestStable.Patch -eq [long]::MaxValue) {
+                      throw "The highest stable tag '$($highestStable.Tag)' cannot be incremented safely."
+                  }
+                  $version = "{0}.{1}.{2}" -f $highestStable.Major, $highestStable.Minor, ($highestStable.Patch + 1)
+              }
+          }
+
           $normalizedTag = "v$version"
-          $tagReference = "refs/tags/$normalizedTag"
+          if ($remoteTagNames -contains $normalizedTag) {
+              throw "The release tag '$normalizedTag' already exists on origin. Choose a new version."
+          }
 
-          & git show-ref --verify --quiet $tagReference 2>$null
+          & git show-ref --verify --quiet "refs/tags/$normalizedTag"
           $localTagExitCode = $LASTEXITCODE
           if ($localTagExitCode -eq 0) {
-              throw "The release tag '$normalizedTag' already exists in the checked-out repository. Choose a new version."
+              throw "The release tag '$normalizedTag' already exists in the checkout. Choose a new version."
           }
           if ($localTagExitCode -ne 1) {
               throw "Could not check local tag '$normalizedTag' (git exit code $localTagExitCode)."
           }
 
-          & git ls-remote --exit-code --refs origin $tagReference 2>$null
-          $remoteTagExitCode = $LASTEXITCODE
-          if ($remoteTagExitCode -eq 0) {
-              throw "The release tag '$normalizedTag' already exists on origin. Choose a new version."
-          }
-          if ($remoteTagExitCode -ne 2) {
-              throw "Could not query origin for tag '$normalizedTag' (git exit code $remoteTagExitCode)."
-          }
-
-          $rawTitle = $env:RELEASE_TITLE_INPUT
+          $rawTitle = ([string]$env:RELEASE_TITLE_INPUT).Trim()
           if ($rawTitle.Length -gt 200) {
               throw "release_title must be 200 characters or fewer."
           }
@@ -147,14 +211,19 @@ jobs:
                   throw "release_title must not contain control characters or line breaks."
               }
           }
-          $releaseTitle = $rawTitle.Trim()
+          $releaseTitle = $rawTitle
           if ([string]::IsNullOrWhiteSpace($releaseTitle)) {
               $releaseTitle = "PDF to EPUB Converter $normalizedTag"
           }
 
-          $prerelease = $env:RELEASE_PRERELEASE_INPUT.Trim().ToLowerInvariant()
-          if ($prerelease -notin @("true", "false")) {
-              throw "The prerelease input must be true or false."
+          if ($isManual) {
+              $prerelease = ([string]$env:RELEASE_PRERELEASE_INPUT).Trim().ToLowerInvariant()
+              if ($prerelease -notin @("true", "false")) {
+                  throw "The prerelease input must be true or false."
+              }
+          }
+          else {
+              $prerelease = "false"
           }
 
           $sourceSha = (& git rev-parse --verify HEAD).Trim()
@@ -189,7 +258,8 @@ jobs:
           & .\packaging\build_windows.ps1 `
               -PythonExecutable $pythonExecutable `
               -OutputRoot $env:OUTPUT_ROOT `
-              -SkipInstall
+              -SkipInstall `
+              -ForceOutput
           if ($LASTEXITCODE -ne 0) {
               throw "The repository Windows packaging command failed (exit code $LASTEXITCODE)."
           }
@@ -214,11 +284,7 @@ jobs:
 
           $assetName = "PDF_to_EPUB_Converter_{0}_Windows_x64.zip" -f $env:RELEASE_VERSION
           $assetPath = Join-Path $outputRoot $assetName
-          if (Test-Path -LiteralPath $assetPath) {
-              throw "The release asset path already exists unexpectedly: $assetPath"
-          }
           Move-Item -LiteralPath $generatedZip -Destination $assetPath
-
           if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
               throw "The versioned release ZIP was not created: $assetPath"
           }
@@ -240,6 +306,7 @@ jobs:
             packaging\.work\pip-inspect.json
 
       - name: Create GitHub Release and upload portable ZIP
+        if: steps.package.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.validate.outputs.tag }}

@@ -1,8 +1,8 @@
 """Build deterministic, reference-style EPUB 3 package members.
 
 Consecutive reflowable PDF pages share chapter XHTML resources so reading systems
-can paginate text continuously. Artwork-only pages remain isolated fixed-layout
-documents with numeric viewports.
+can paginate text continuously. Artwork-only pages remain isolated reflowable
+documents so readers can navigate past them reliably.
 """
 
 from __future__ import annotations
@@ -308,26 +308,19 @@ class AssetResource:
 
 @dataclass(frozen=True, slots=True)
 class DocumentResource:
-    """One XHTML document spanning a reflowable run or one fixed PDF page."""
+    """One reflowable XHTML document spanning text or one isolated image page."""
 
     manifest_id: str
     href: str
     title: str
     start_page_index: int
     end_page_index: int
-    fixed_layout: bool
     frontmatter: bool = False
-
-    @property
-    def page_index(self) -> int:
-        if self.start_page_index != self.end_page_index:
-            raise ValueError("only single-page documents have one page index")
-        return self.start_page_index
 
 
 @dataclass(frozen=True, slots=True)
 class SectionDocuments:
-    """TOC section and its reflowable or fixed-layout XHTML documents."""
+    """TOC section and its reflowable XHTML documents."""
 
     section: ExportSection
     documents: tuple[DocumentResource, ...]
@@ -402,7 +395,6 @@ def build_epub_package(
             GeneratedFile(
                 path=f"OEBPS/{document.href}",
                 data=_document_xhtml(
-                    project,
                     document,
                     pages,
                     resource_by_asset_id,
@@ -743,7 +735,7 @@ def _section_document_resources(
     project: ConversionProject,
     sections: tuple[ExportSection, ...],
 ) -> tuple[SectionDocuments, ...]:
-    """Group chapter text for continuous flow while isolating fixed pages."""
+    """Group chapter text for continuous flow while isolating image pages."""
 
     first_explicit_page = next(
         (section.start_page_index for section in sections if not section.automatic),
@@ -755,19 +747,18 @@ def _section_document_resources(
         reflowable_start: int | None = None
         reflowable_frontmatter = False
         for page_index in range(section.start_page_index, section.end_page_index + 1):
-            fixed_layout = (
+            isolated_image = (
                 project.page_analyses[page_index].effective_classification
                 is PageClassification.IMAGE
             )
             frontmatter = first_explicit_page is not None and page_index < first_explicit_page
-            if fixed_layout:
+            if isolated_image:
                 if reflowable_start is not None:
                     documents.append(
                         _document_resource(
                             section,
                             reflowable_start,
                             page_index - 1,
-                            fixed_layout=False,
                             frontmatter=reflowable_frontmatter,
                         )
                     )
@@ -777,7 +768,6 @@ def _section_document_resources(
                         section,
                         page_index,
                         page_index,
-                        fixed_layout=True,
                         frontmatter=frontmatter,
                     )
                 )
@@ -792,7 +782,6 @@ def _section_document_resources(
                         section,
                         reflowable_start,
                         page_index - 1,
-                        fixed_layout=False,
                         frontmatter=reflowable_frontmatter,
                     )
                 )
@@ -805,7 +794,6 @@ def _section_document_resources(
                     section,
                     reflowable_start,
                     section.end_page_index,
-                    fixed_layout=False,
                     frontmatter=reflowable_frontmatter,
                 )
             )
@@ -818,7 +806,6 @@ def _document_resource(
     start_page_index: int,
     end_page_index: int,
     *,
-    fixed_layout: bool,
     frontmatter: bool,
 ) -> DocumentResource:
     return DocumentResource(
@@ -827,13 +814,11 @@ def _document_resource(
         title=section.title,
         start_page_index=start_page_index,
         end_page_index=end_page_index,
-        fixed_layout=fixed_layout,
         frontmatter=frontmatter,
     )
 
 
 def _document_xhtml(
-    project: ConversionProject,
     document: DocumentResource,
     pages: tuple[PageAnalysis, ...],
     resources: dict[str, AssetResource],
@@ -841,12 +826,11 @@ def _document_xhtml(
 ) -> bytes:
     if not pages:
         raise InvalidMetadataError("EPUB document must contain at least one page")
-    fixed_layout = document.fixed_layout
     root = ET.Element(
         qualified_name(EPUB_XHTML_NAMESPACE, "html"),
         {
             qualified_name(XML_NAMESPACE, "lang"): language,
-            "class": "fixed-layout" if fixed_layout else "reflowable",
+            "class": "reflowable",
         },
     )
     head = ET.SubElement(root, qualified_name(EPUB_XHTML_NAMESPACE, "head"))
@@ -858,7 +842,7 @@ def _document_xhtml(
     ET.SubElement(
         head,
         qualified_name(EPUB_XHTML_NAMESPACE, "meta"),
-        {"name": "viewport", "content": _viewport_content(project, document)},
+        {"name": "viewport", "content": "width=device-width, initial-scale=1"},
     )
     ET.SubElement(
         head,
@@ -866,7 +850,7 @@ def _document_xhtml(
         {"rel": "stylesheet", "type": "text/css", "href": "../styles.css"},
     )
 
-    body_classes = ["fixed-layout" if fixed_layout else "reflowable"]
+    body_classes = ["reflowable"]
     if document.frontmatter:
         body_classes.append("frontmatter")
     body = ET.SubElement(
@@ -968,7 +952,7 @@ def _cover_xhtml(
     ET.SubElement(
         head,
         qualified_name(EPUB_XHTML_NAMESPACE, "meta"),
-        {"name": "viewport", "content": _cover_viewport_content(project, resource.asset_id)},
+        {"name": "viewport", "content": _cover_viewport_content(project, resource)},
     )
     ET.SubElement(
         head,
@@ -1178,13 +1162,6 @@ def _package_opf(
             qualified_name(EPUB_PACKAGE_NAMESPACE, "meta"),
             {"name": "cover", "content": cover_resource.manifest_id},
         )
-    if documents and all(document.fixed_layout for document in documents):
-        ET.SubElement(
-            metadata,
-            qualified_name(EPUB_PACKAGE_NAMESPACE, "meta"),
-            {"property": "rendition:layout"},
-        ).text = "pre-paginated"
-
     manifest = ET.SubElement(root, qualified_name(EPUB_PACKAGE_NAMESPACE, "manifest"))
     ET.SubElement(
         manifest,
@@ -1244,15 +1221,6 @@ def _package_opf(
         )
     for document in documents:
         itemref_attributes = {"idref": document.manifest_id}
-        if document.fixed_layout:
-            spread_position = (
-                "page-spread-left"
-                if document.start_page_index % 2 == 0
-                else "page-spread-right"
-            )
-            itemref_attributes["properties"] = (
-                f"rendition:layout-pre-paginated {spread_position}"
-            )
         ET.SubElement(
             spine,
             qualified_name(EPUB_PACKAGE_NAMESPACE, "itemref"),
@@ -1301,17 +1269,54 @@ def _page_anchor(page_index: int) -> str:
     return f"page-{page_index + 1:04d}"
 
 
-def _viewport_content(project: ConversionProject, document: DocumentResource) -> str:
-    if not document.fixed_layout:
-        return "width=device-width, initial-scale=1"
-    return _fixed_viewport_content(project.page_analyses[document.page_index])
+def _cover_viewport_content(
+    project: ConversionProject,
+    cover: AssetResource | str,
+) -> str:
+    """Return a safe viewport for a page or standalone cover.
 
+    A cover selected from a PDF page inherits that page's coordinate system so
+    its body-page and cover-page presentations stay aligned.  A standalone
+    cover has no page geometry, so use the dimensions of the packaged image
+    instead of inventing a viewport that can distort its aspect ratio.  Any
+    malformed or unsupported payload falls back to a conservative fixed size;
+    export validation still owns the decision about whether the asset itself
+    is acceptable.
+    """
 
-def _cover_viewport_content(project: ConversionProject, cover_asset_id: str) -> str:
+    cover_asset_id = cover.asset_id if isinstance(cover, AssetResource) else cover
     for page in project.page_analyses:
         if any(image.asset_id == cover_asset_id for image in page.image_blocks):
             return _fixed_viewport_content(page)
+
+    if isinstance(cover, AssetResource):
+        image_viewport = _image_viewport_content(cover.data)
+        if image_viewport is not None:
+            return image_viewport
     return _format_numeric_viewport(_DEFAULT_FIXED_VIEWPORT_WIDTH, _DEFAULT_FIXED_VIEWPORT_HEIGHT)
+
+
+def _image_viewport_content(data: bytes) -> str | None:
+    """Read bounded raster dimensions without allowing image errors to escape."""
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            width, height = image.size
+    except (
+        OSError,
+        ValueError,
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+    ):
+        return None
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or width <= 0
+        or height <= 0
+    ):
+        return None
+    return _format_numeric_viewport(float(width), float(height))
 
 
 def _fixed_viewport_content(page: PageAnalysis) -> str:

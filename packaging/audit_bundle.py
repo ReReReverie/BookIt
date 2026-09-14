@@ -37,6 +37,20 @@ ALLOWED_QT_PYTHON_MODULES: Final = frozenset(
 ALLOWED_QT_LIBRARIES: Final = frozenset(
     {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll"}
 )
+VC_RUNTIME_DLL_NAMES: Final = frozenset(
+    {
+        "concrt140.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "msvcp140_codecvt_ids.dll",
+        "vcamp140.dll",
+        "vccorlib140.dll",
+        "vcomp140.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    }
+)
 
 REQUIRED_FILES: Final = (
     ("pyside6_qtcore", "qtcore.pyd"),
@@ -176,6 +190,22 @@ def _pyside_size(files: Iterable[tuple[str, int]]) -> int:
     return total
 
 
+def _vc_runtime_matches(files: Iterable[tuple[str, int]]) -> dict[str, list[str]]:
+    """Return runtime DLL locations, excluding license documentation."""
+
+    matches = {name: [] for name in sorted(VC_RUNTIME_DLL_NAMES)}
+    for relative_path, _size in files:
+        parts = _normal_parts(relative_path)
+        if _is_license_path(parts) or not parts:
+            continue
+        file_name = parts[-1]
+        if file_name in VC_RUNTIME_DLL_NAMES:
+            matches[file_name].append(relative_path)
+    for paths in matches.values():
+        paths.sort(key=str.casefold)
+    return matches
+
+
 def _required_matches(
     files: Iterable[tuple[str, int]],
 ) -> tuple[dict[str, list[str]], list[str]]:
@@ -207,6 +237,7 @@ def _prohibited_matches(files: Iterable[tuple[str, int]]) -> list[dict[str, str]
     """Return stable rule/path records for every prohibited payload match."""
 
     records: set[tuple[str, str]] = set()
+    files = list(files)
     for relative_path, _size in files:
         parts = _normal_parts(relative_path)
         if _is_license_path(parts):
@@ -217,6 +248,8 @@ def _prohibited_matches(files: Iterable[tuple[str, int]]) -> list[dict[str, str]
             records.add(("unexpected_qt_plugin", relative_path))
 
         file_name = parts[-1] if parts else ""
+        if file_name.startswith("icu") and file_name.endswith(".dll"):
+            records.add(("prohibited_external_icu", relative_path))
         pyside6_path = _pyside6_index(parts) is not None
         if pyside6_path and (
             file_name.startswith("qt")
@@ -251,6 +284,13 @@ def _prohibited_matches(files: Iterable[tuple[str, int]]) -> list[dict[str, str]
         stem = PurePosixPath(file_name).stem.casefold()
         if stem in _EXECUTABLE_STEMS and file_name.endswith(".exe"):
             records.add(("prohibited_designer_or_assistant_executable", relative_path))
+
+    for file_name, matches in _vc_runtime_matches(files).items():
+        if len(matches) > 1:
+            records.update(("duplicate_vc_runtime", path) for path in matches)
+        for relative_path in matches:
+            if _normal_parts(relative_path) != ("_internal", file_name):
+                records.add(("noncanonical_vc_runtime", relative_path))
 
     return [
         {"rule": rule, "path": relative_path}
@@ -349,6 +389,7 @@ def audit_bundle(bundle: Path, max_size_mib: float) -> dict[str, object]:
             "missing": missing_requirements,
         },
         "required_file_matches": required_matches,
+        "vc_runtime_matches": _vc_runtime_matches(files),
         "missing_requirements": missing_requirements,
         "prohibited_rule_matches": prohibited_rule_matches,
         "prohibited": prohibited_rule_matches,

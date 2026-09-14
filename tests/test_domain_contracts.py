@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -16,6 +17,7 @@ from pdf_to_epub_converter.domain.contracts import (
     EpubExporter,
     EpubValidator,
     IncompleteProjectError,
+    InvalidAssetMetadataError,
     OperationErrorCode,
     OutputReplacementError,
     ProjectAssetClosureError,
@@ -38,11 +40,13 @@ from pdf_to_epub_converter.domain.contracts import (
     save_complete_project,
     save_project_draft,
     stage_asset,
+    stage_cover_asset,
 )
 from pdf_to_epub_converter.domain.models import (
     AnalysisOptions,
     AnalysisResult,
     AssetMetadata,
+    BookMetadata,
     ConversionProject,
     ExportOptions,
     ExportResult,
@@ -58,6 +62,10 @@ from pdf_to_epub_converter.domain.models import (
     ValidationIssue,
 )
 from pdf_to_epub_converter.domain.serialization import project_from_dict
+
+PNG_DATA = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
 
 
 def _source_fingerprint(path: str = "book.pdf") -> SourceFingerprint:
@@ -290,6 +298,29 @@ def test_staging_computes_stable_metadata_and_abort_cleans_staged_bytes() -> Non
     transaction.abort()
     assert transaction.abort_called is True
     assert transaction.exists("image-1") is False
+
+
+def test_standalone_cover_is_validated_staged_and_closed_by_commit() -> None:
+    project = _complete_project()
+    project = project.replace(metadata=BookMetadata(cover_asset_id="custom-cover"))
+    transaction = ReadableAssetTransaction(project.project_id)
+
+    metadata = stage_cover_asset(transaction, "custom-cover", PNG_DATA, "image/png")
+    snapshot = commit_project_snapshot(transaction, project)
+
+    assert metadata.mime_type == "image/png"
+    assert snapshot.assets.read("custom-cover") == PNG_DATA
+    assert snapshot.project.asset_ids == ("custom-cover",)
+
+
+def test_standalone_cover_rejects_bad_format_before_staging() -> None:
+    transaction = ReadableAssetTransaction("project-1")
+
+    with pytest.raises(InvalidAssetMetadataError, match="valid PNG"):
+        stage_cover_asset(transaction, "custom-cover", b"not-an-image", "image/png")
+
+    assert transaction.abort_called is True
+    assert transaction.stored == {}
 
 
 def test_commit_rejects_incomplete_project_and_aborts_without_calling_adapter() -> None:

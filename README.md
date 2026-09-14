@@ -2,9 +2,7 @@
   <img src="docs/assets/bookit-banner.png" alt="BookIT — PDF to EPUB Converter" width="100%">
 </p>
 
-<p align="center">
-  <strong>Private, offline PDF-to-EPUB conversion for Windows.</strong>
-</p>
+<p align="center"><strong>Private, offline PDF-to-EPUB conversion for Windows.</strong></p>
 
 <p align="center">
   <img alt="Python 3.12–3.14" src="https://img.shields.io/badge/Python-3.12%E2%80%933.14-4b2e1f?style=flat-square&logo=python&logoColor=white">
@@ -12,37 +10,26 @@
   <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows-4b2e1f?style=flat-square&logo=windows&logoColor=white">
 </p>
 
-BookIT is a Windows desktop application for turning a selected
-PDF into an EPUB 3.0 package. Text-layer pages are converted to selectable,
-reflowable text. Embedded illustrations are retained when they can be
-extracted, and pages without usable text are retained as full-page images.
+BookIT converts a batch of selected PDF books into EPUB 3.0 files without an
+upload or cloud project. Text-layer pages become selectable, reflowable text;
+pages without usable text are retained as full-page images. Each run is a
+single queue with a visible active item and a strict sequential guarantee.
 
-The conversion pipeline, domain contracts, persistence adapter, EPUB writer,
-structural validator, UI controller, and PySide6 widget classes are present.
-`pdf_to_epub_converter.app` composes the Qt application, Windows paths,
-repository, analyzer, exporter, validator, scheduler, facade, controller, and
-main window.
+## Run from source
 
-## Current source-run quickstart
-
-The exact supported Python range is `>=3.12,<3.15` (Python 3.12 through 3.14).
-From PowerShell:
+The supported Python range is `>=3.12,<3.15`:
 
 ```powershell
 cd path\to\BookIt
-python --version
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
 python -m pdf_to_epub_converter.app
 ```
 
-The `dev` extra includes the complete test, lint, type-checking, and packaging
-toolchain. The last command starts the desktop UI. A startup dependency or
-application-path failure is reported on standard error and returns code 2.
-There is no source-run CLI conversion command.
-
-The current source-run checks are:
+The application is intentionally desktop-only; there is no source-run CLI
+conversion command. Startup dependency or application-path failures return
+code 2. Useful checks are:
 
 ```powershell
 python -m pytest
@@ -50,125 +37,93 @@ python -m ruff check src tests
 python -m mypy src
 ```
 
-## Windows releases through GitHub Actions
+## Queue workflow
 
-To create a portable Windows release, open **Actions**, select **Create
-Windows release**, and choose **Run workflow**. Enter a semantic version such
-as `v0.1.0` (the `v` prefix is optional), then optionally set the release title
-and pre-release checkbox. The workflow rejects an existing tag, runs the
-checked-in `packaging/build_windows.ps1` packaging process, and uploads an
-asset named like
-`PDF_to_EPUB_Converter_0.1.0_Windows_x64.zip` to the new GitHub Release.
-The release job is pinned to Windows Server 2025 and Python 3.14. It runs the
-full test suite, Ruff, and mypy before packaging or creating the release tag.
+1. Choose an export folder.
+2. Choose several PDFs, or drop several files into the drop target. Folders,
+   non-PDF files, and duplicate sources are rejected with an explanation; a
+   valid source already in the queue remains available.
+3. Select a book row to edit its title, author, language, and cover policy.
+4. Start the queue. Metadata is read first, then books are converted one at a
+   time. The active item, stage, progress, and per-item outcome stay visible.
+5. If a destination already exists, choose Replace, Skip, or Cancel. Closing
+   the prompt is treated as Cancel. A failed item shows its reason and repair
+   guidance; Retry failed retries only those items.
 
-The one-folder build deliberately ships only the PySide6 Core, Gui, and Widgets
-bindings used by the application. Its six functional plugin files are
-`platforms/qwindows.dll`, `platforms/qoffscreen.dll`,
-`imageformats/qgif.dll`, `qico.dll`, and `qjpeg.dll`, plus one compatible
-Windows style. The seven allowed filenames across those categories include
-`styles/qwindowsvistastyle.dll` for older PySide6 releases and
-`styles/qmodernwindowsstyle.dll` for PySide6 6.11+; a bundle must contain one
-style variant available for its PySide6 version. Optional Qt module families,
-translations, QML, and other plugin categories are rejected. After the delivery
-directory is staged, `packaging/audit_bundle.py` writes
-`packaged_bundle_audit.json` and enforces a hard 400 MiB extracted-size ceiling
-(350–380 MiB is the informational target). The ZIP is created only after this
-audit passes. The build then launches the packaged executable in an isolated
-offscreen smoke test; the smoke gate checks startup, application-data creation,
-PNG/JPEG decoding, and the WindowsVista style, and writes
-`packaged_smoke_test.json`.
+The queue freezes the export-folder picker, source admission, row removal,
+metadata editors, and cover controls while metadata reading or conversion is
+active. Cancel is cooperative: the current operation reaches a safe boundary,
+then remaining work is left pending or cancelled according to the queue
+state. Completed outputs remain visible.
 
-The build also runs `packaging/collect_licenses.py` against the resolved build
-environment. Exact license and notice files for the shipped distributions,
-including the Qt/PySide6 split packages and PDFium notices, are copied into the
-bundle with a deterministic `LICENSE_MANIFEST.json`.
+At the minimum 820 x 720 window size, the queue keeps at least four complete
+book rows visible and scrolls when more books are present. After the first book
+is added, the drop target compacts to preserve queue space while retaining its
+file picker and drag-and-drop support. The Selected book panel keeps its title
+and controls clear of the border and sizes fields for the active UI font so
+labels and entered text are not clipped.
 
-## Input support and limits
+Cover choices are per book: First page (the default), a selected JPG/PNG, or
+No cover. Cover previews are generated only for the selected book and only on
+demand; the application never creates page-thumbnail grids.
 
-- Input is one user-selected filesystem PDF path at a time. Reachable UNC
-  paths are not explicitly rejected; the application does not upload them.
-- The analyzer uses `pypdf` for the PDF summary, `pdfplumber` for positioned
-  text and image-region extraction, `pypdfium2` for bounded rendering, and
-  Pillow for PNG assets and thumbnails.
-- A usable selectable text layer is required for reflowable text. The text
-  adapter can fall back from words to characters or plain extracted lines, but
-  it does not perform OCR.
-- Image-only or otherwise unusable pages become `IMAGE` pages with a visible
-  `no_text_layer` warning and a mandatory full-page image fallback. Disabling
-  optional illustrations does not disable this fallback.
-- Pages are classified as `TEXT`, `IMAGE`, or `MIXED`. Classification is based
-  on text volume, embedded-image coverage, overlap, and document-wide margin
-  heuristics. These heuristics can produce warnings and are not a promise of
-  perfect layout reconstruction.
-- Encrypted PDFs are rejected because no password workflow exists. Missing or
-  corrupt PDFs fail with a typed analysis error.
+Generated body pages that contain only a fallback image remain isolated, but
+use reflowable, device-width markup with a responsive image so normal reader
+navigation—including arrow keys and the mouse wheel—can continue past them.
+The standalone cover remains a non-linear fixed-layout item. EPUBs created by
+an older build must be reconverted to receive this navigation fix.
 
-## Conversion workflow
+The workflow has no autosave timer, draft recovery, remembered folder, project
+history, page-review screen, classification editor, manual chapter editor,
+EPUB structure preview, relink/reanalysis control, or multi-screen wizard.
+Queue state is transient and is not restored on the next launch.
 
-1. Fingerprint the selected PDF with size and SHA-256 content identity.
-2. Read PDF metadata, extract positioned text and image regions, and detect
-   headings, paragraphs, repeated margin lines, and likely chapters.
-3. Render bounded image assets and thumbnails, classify each page, and attach
-   warnings for fallbacks or uncertain extraction.
-4. Keep the project as an immutable, validated snapshot. The UI controller
-   and widgets expose metadata, page classifications, cover selection, and
-   chapter-range edits through the composed facade and scheduler.
-5. Build a deterministic EPUB 3.0 archive in a temporary file, run the
-   structural validator, and atomically replace the requested output only
-   after validation succeeds.
-6. A successful Windows UI can open the EPUB or its containing folder through
-   the registered Windows application or Explorer.
+## Safety and privacy
 
-## Project and output locations
+Conversion runs offline. The original PDFs remain at their selected paths.
+Project manifests, staged image assets, and temporary workspaces belong to the
+application data directory and are cleanup state, not user history. Startup
+clears interrupted-session project data before the window opens. On close, the
+controller requests cooperative cancellation, waits for `facade.close(wait=True)`
+to finish, the runtime closes the scheduler, and the transient repository
+state is removed. Source PDFs and user-selected EPUB outputs are never deleted
+by this cleanup.
 
-The default Windows project root is:
+Every EPUB is generated beside its destination in a temporary archive,
+validated structurally, and atomically replaced only after validation and the
+final cancellation check. Failed validation, I/O, replacement, and
+cancellation preserve an existing EPUB.
 
-```text
-%LOCALAPPDATA%\PDFToEPUBConverter\projects
+## Windows packaging
+
+Run the checked-in packaging script to build a one-folder Windows release:
+
+```powershell
+.\packaging\build_windows.ps1 -OutputRoot .\outputs -ForceOutput
 ```
 
-Each project owns its state below `<project-id>`:
+The build audits the collected bundle before creating its ZIP and runs an
+offscreen startup smoke test. The release workflow uses Windows Server 2025
+and Python 3.14. See [the developer guide](docs/developer-guide.md) for the
+packaging contract and [third-party notices](THIRD_PARTY_NOTICES.md) for the
+redistribution inventory.
 
-```text
-project.json                 committed complete snapshot
-draft.json                   optional incomplete recovery draft
-assets\<asset-id>\<sha256>.bin  immutable project-owned image bytes
-.staging\<transaction-id>\  temporary transaction files
-```
+## GitHub releases
 
-The application also reserves `%LOCALAPPDATA%\PDFToEPUBConverter\cache` and
-`%LOCALAPPDATA%\PDFToEPUBConverter\temp` for application-owned workspaces.
-The desktop application treats the `projects` tree as a transient session
-cache, not user history: it clears saved project directories at startup and
-after a normal close before returning to the Import workspace. This cleanup
-is scoped to BookIt's repository-owned manifests, drafts, and extracted
-assets; it never deletes the source PDF or the user-selected EPUB output.
-The EPUB is written to the user-selected output path. The source PDF remains
-at its selected location and is represented in project state by its path and
-fingerprint; the repository does not copy the source PDF.
+Every push to `main` queues the Windows release workflow. It serializes release
+runs, refreshes remote tags, selects the next stable `vX.Y.Z` patch tag
+(falling back to `[project].version` when no stable tags exist), builds and
+smoke-tests the portable bundle, and creates a GitHub Release targeted at the
+checked-out source SHA. No tag is created until the full test suite, package
+audit, and packaged-application smoke test have succeeded; `gh release create`
+then creates the tag at that checked-out SHA.
 
-## Offline and privacy behavior
+Manual runs in GitHub Actions can leave `release_tag` blank to use the same
+automatic versioning, or provide a stable tag such as `v1.2.3`. The published
+asset is named `PDF_to_EPUB_Converter_<version>_Windows_x64.zip`, and packaging
+diagnostics are uploaded as workflow artifacts.
 
-Conversion is designed to run offline without an upload or network service.
-The application source has no cloud-project or telemetry path. Reachable UNC
-source or output paths are not currently rejected, so Windows may access a
-network share when the user selects one; this is ordinary filesystem access,
-not an application upload. Project JSON, extracted image assets, drafts, and
-temporary output use the Windows application-data locations described above.
-Project metadata includes the selected source path, PDF fingerprint, book
-metadata, page analysis, and warnings, so protect that application-data
-directory according to the needs of the machine. Installing dependencies or
-building a release may require network access; conversion itself does not
-initiate one.
-
-The filesystem adapter validates Windows path components, rejects reparse and
-link traversal at its project boundaries, verifies asset size and SHA-256
-metadata, separates drafts from committed snapshots, and preserves an
-existing output when analysis, validation, cancellation, or replacement
-fails.
-
-See [the developer guide](docs/developer-guide.md), [the user guide](docs/user-guide.md),
-[the architecture record](docs/architecture.md), and
-[third-party notices](THIRD_PARTY_NOTICES.md) for implementation details and
-release obligations.
+See the [user guide](docs/user-guide.md) for the complete interaction model,
+the [architecture record](docs/architecture.md) for boundaries and
+invariants, and the [developer guide](docs/developer-guide.md) for tests and
+extension points.

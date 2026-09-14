@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -178,6 +179,25 @@ def test_valid_project_has_json_safe_deterministic_round_trip() -> None:
         allow_nan=False,
     )
     assert canonical.index('"project"') < canonical.index('"schema_version"')
+
+
+def test_standalone_custom_cover_round_trips_without_page_body_reference() -> None:
+    project = _complete_project()
+    project = replace(
+        project,
+        metadata=replace(project.metadata, cover_asset_id="custom-cover"),
+    )
+
+    payload = project_to_dict(project)
+    restored = project_from_dict(payload)
+
+    assert restored == project
+    assert restored.cover_asset_id == "custom-cover"
+    assert all(
+        image.asset_id != "custom-cover"
+        for page in restored.page_analyses
+        for image in page.image_blocks
+    )
 
 
 def test_v0_fixture_migrates_and_reserializes_as_strict_v1() -> None:

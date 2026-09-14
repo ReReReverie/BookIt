@@ -2,22 +2,33 @@
 
 from __future__ import annotations
 
+import warnings
 from io import BytesIO
 from math import ceil, floor, isfinite, sqrt
 from typing import Any
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
-from ..domain.models import BoundingBox
+from ..domain.models import (
+    MAX_IMAGE_HEIGHT,
+    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_WIDTH,
+    SUPPORTED_COVER_MIME_TYPES,
+    BoundingBox,
+)
 
-THUMBNAIL_MAX_WIDTH = 480
-"""Maximum preview width in pixels."""
+COVER_THUMBNAIL_MAX_WIDTH = 480
+"""Maximum selected-cover preview width in pixels."""
 
-THUMBNAIL_MAX_HEIGHT = 640
-"""Maximum preview height in pixels."""
+COVER_THUMBNAIL_MAX_HEIGHT = 640
+"""Maximum selected-cover preview height in pixels."""
 
-THUMBNAIL_MAX_PIXELS = 250_000
-"""Maximum preview pixel count."""
+COVER_THUMBNAIL_MAX_PIXELS = 250_000
+"""Maximum selected-cover preview pixel count."""
+
+
+class CoverValidationError(ValueError):
+    """Raised when selected cover bytes are not a bounded JPEG or PNG."""
 
 
 def render_bounded_page(
@@ -190,22 +201,164 @@ def _fit_image_within_limits(
     return resized
 
 
-def make_thumbnail(image: Image.Image) -> Image.Image:
-    """Return a detached bounded RGB thumbnail."""
+def validate_custom_cover(
+    data: bytes,
+    mime_type: str,
+    *,
+    max_width: int = MAX_IMAGE_WIDTH,
+    max_height: int = MAX_IMAGE_HEIGHT,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> None:
+    """Validate custom cover bytes without retaining or rewriting the source.
 
-    thumbnail = image.copy()
-    thumbnail.thumbnail(
-        (THUMBNAIL_MAX_WIDTH, THUMBNAIL_MAX_HEIGHT),
-        Image.Resampling.LANCZOS,
-    )
-    if thumbnail.width * thumbnail.height > THUMBNAIL_MAX_PIXELS:
-        factor = sqrt(THUMBNAIL_MAX_PIXELS / (thumbnail.width * thumbnail.height))
-        target = (
-            max(1, floor(thumbnail.width * factor)),
-            max(1, floor(thumbnail.height * factor)),
+    The declared MIME type must match the decoded JPEG/PNG format.  Dimensions
+    are checked before pixel data is loaded so malformed or decompression-bomb
+    inputs cannot allocate an unbounded Pillow image.
+    """
+
+    if type(data) is not bytes or not data:
+        raise CoverValidationError("custom cover data must be non-empty bytes")
+    normalized_mime = _normalise_cover_mime_type(mime_type)
+    _validate_cover_limits(max_width, max_height, max_pixels)
+    expected_format = "JPEG" if normalized_mime == "image/jpeg" else "PNG"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(data)) as image:
+                if image.format != expected_format:
+                    raise CoverValidationError(
+                        f"custom cover MIME type {normalized_mime!r} does not match "
+                        f"the {image.format or 'unknown'} image format"
+                    )
+                _validate_cover_limits_for_image(
+                    image,
+                    max_width=max_width,
+                    max_height=max_height,
+                    max_pixels=max_pixels,
+                )
+                image.verify()
+
+            # ``verify`` checks the file structure but deliberately does not
+            # decode the pixels.  Reopen and load after the dimension guard to
+            # reject truncated payloads as well.
+            with Image.open(BytesIO(data)) as image:
+                _validate_cover_limits_for_image(
+                    image,
+                    max_width=max_width,
+                    max_height=max_height,
+                    max_pixels=max_pixels,
+                )
+                image.load()
+    except CoverValidationError:
+        raise
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        UnidentifiedImageError,
+        Image.DecompressionBombWarning,
+        Image.DecompressionBombError,
+    ) as error:
+        raise CoverValidationError(f"custom cover is not a valid {expected_format} image") from error
+
+
+def create_cover_thumbnail(
+    data: bytes,
+    mime_type: str,
+    *,
+    max_width: int = COVER_THUMBNAIL_MAX_WIDTH,
+    max_height: int = COVER_THUMBNAIL_MAX_HEIGHT,
+    max_pixels: int = COVER_THUMBNAIL_MAX_PIXELS,
+) -> bytes:
+    """Create one bounded PNG preview for the selected cover on demand.
+
+    The returned bytes are a detached preview.  The input bytes are validated
+    and never modified, so callers retain the full-resolution cover asset for
+    export and can request this preview only when it is displayed.
+    """
+
+    validate_custom_cover(data, mime_type)
+    _validate_cover_limits(max_width, max_height, max_pixels)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(data)) as source:
+                source.load()
+                thumbnail = source.convert("RGB")
+        try:
+            thumbnail.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+            if thumbnail.width * thumbnail.height > max_pixels:
+                factor = sqrt(max_pixels / (thumbnail.width * thumbnail.height))
+                target = (
+                    max(1, floor(thumbnail.width * factor)),
+                    max(1, floor(thumbnail.height * factor)),
+                )
+                resized = thumbnail.resize(target, Image.Resampling.LANCZOS)
+                thumbnail.close()
+                thumbnail = resized
+            output = BytesIO()
+            try:
+                thumbnail.save(output, format="PNG", optimize=True)
+                return output.getvalue()
+            finally:
+                output.close()
+        finally:
+            thumbnail.close()
+    except CoverValidationError:
+        raise
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        UnidentifiedImageError,
+        Image.DecompressionBombWarning,
+        Image.DecompressionBombError,
+    ) as error:
+        raise CoverValidationError("custom cover preview could not be created") from error
+
+
+def _normalise_cover_mime_type(value: object) -> str:
+    if not isinstance(value, str):
+        raise CoverValidationError("custom cover MIME type must be image/jpeg or image/png")
+    normalized = value.strip().lower()
+    if normalized not in SUPPORTED_COVER_MIME_TYPES:
+        raise CoverValidationError("custom cover MIME type must be image/jpeg or image/png")
+    return normalized
+
+
+def _validate_cover_limits(max_width: int, max_height: int, max_pixels: int) -> None:
+    if (
+        type(max_width) is not int
+        or type(max_height) is not int
+        or type(max_pixels) is not int
+        or max_width <= 0
+        or max_height <= 0
+        or max_pixels <= 0
+        or max_width > MAX_IMAGE_WIDTH
+        or max_height > MAX_IMAGE_HEIGHT
+        or max_pixels > MAX_IMAGE_PIXELS
+    ):
+        raise CoverValidationError("cover image limits must be positive integers")
+
+
+def _validate_cover_limits_for_image(
+    image: Image.Image,
+    *,
+    max_width: int,
+    max_height: int,
+    max_pixels: int,
+) -> None:
+    width, height = image.size
+    if (
+        width <= 0
+        or height <= 0
+        or width > max_width
+        or height > max_height
+        or width * height > max_pixels
+    ):
+        raise CoverValidationError(
+            "custom cover dimensions exceed the configured image limits"
         )
-        thumbnail = thumbnail.resize(target, Image.Resampling.LANCZOS)
-    return thumbnail.convert("RGB")
 
 
 def crop_page_image(

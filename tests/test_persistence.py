@@ -192,6 +192,29 @@ def test_staged_assets_commit_with_metadata_and_cleanup(tmp_path: Path) -> None:
     assert list(repository.assets_path(project.project_id).rglob("*.bin"))
 
 
+def test_cleanup_project_is_idempotent_and_never_touches_source_or_output(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "book.pdf"
+    output = tmp_path / "book.epub"
+    source.write_bytes(b"source must survive")
+    output.write_bytes(b"completed output must survive")
+
+    repository = LocalProjectRepository(tmp_path)
+    project = _image_project("transient-project")
+    transaction = repository.begin_snapshot(project.project_id)
+    transaction.stage_asset("page-image", b"temporary asset", "image/png")
+    transaction.commit(project)
+    assert repository.project_directory(project.project_id).is_dir()
+
+    repository.cleanup_project(project.project_id)
+    repository.cleanup_project(project.project_id)
+
+    assert not repository.project_directory(project.project_id).exists()
+    assert source.read_bytes() == b"source must survive"
+    assert output.read_bytes() == b"completed output must survive"
+
+
 def test_commit_requires_closure_and_abort_removes_staging(tmp_path: Path) -> None:
     repository = LocalProjectRepository(tmp_path)
     project = _image_project()

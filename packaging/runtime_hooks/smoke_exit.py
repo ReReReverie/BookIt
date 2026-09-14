@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import builtins
 import os
+import sys
 from typing import Any
 
 _SMOKE_ENV = "PDF_TO_EPUB_CONVERTER_SMOKE_TEST"
@@ -49,31 +51,55 @@ def _verify_capabilities(application: Any, qt_gui: Any, qt_widgets: Any) -> None
         raise RuntimeError("Smoke test requires the WindowsVista Qt style")
 
 
-def _install_smoke_exit() -> None:
-    if os.environ.get(_SMOKE_ENV) != "1":
-        return
+def _wrap_qapplication_exec() -> bool:
+    """Wrap QApplication.exec once the application has imported all Qt modules."""
 
-    try:
-        from PySide6 import QtCore, QtGui, QtWidgets
-    except ImportError as error:  # pragma: no cover - exercised by packaging
-        raise RuntimeError("Smoke test could not import the packaged PySide6 Qt modules") from error
+    qt_core = sys.modules.get("PySide6.QtCore")
+    qt_gui = sys.modules.get("PySide6.QtGui")
+    qt_widgets = sys.modules.get("PySide6.QtWidgets")
+    if qt_core is None or qt_gui is None or qt_widgets is None:
+        return False
 
-    original_exec = QtWidgets.QApplication.exec
+    application_class = getattr(qt_widgets, "QApplication", None)
+    original_exec = getattr(application_class, "exec", None)
+    if application_class is None or original_exec is None:  # pragma: no cover - packaging guard
+        raise RuntimeError("Smoke test could not find QApplication.exec in packaged PySide6")
     if getattr(original_exec, _WRAPPED_MARKER, False):
-        return
+        return True
     timeout_ms = _timeout_ms()
 
     def exec_with_smoke_checks(*args: Any, **kwargs: Any) -> int:
         del args, kwargs
-        application = QtWidgets.QApplication.instance()
+        application = application_class.instance()
         if application is None:
             raise RuntimeError("Smoke test requires an active QApplication instance")
-        _verify_capabilities(application, QtGui, QtWidgets)
-        QtCore.QTimer.singleShot(timeout_ms, application.quit)
+        _verify_capabilities(application, qt_gui, qt_widgets)
+        qt_core.QTimer.singleShot(timeout_ms, application.quit)
         return int(original_exec())
 
     setattr(exec_with_smoke_checks, _WRAPPED_MARKER, True)
-    QtWidgets.QApplication.exec = exec_with_smoke_checks  # type: ignore[method-assign]
+    application_class.exec = exec_with_smoke_checks  # type: ignore[method-assign]
+    return True
+
+
+def _install_smoke_exit() -> None:
+    if os.environ.get(_SMOKE_ENV) != "1":
+        return
+
+    # This runtime hook is ordered before PyInstaller's pyi_rth_pyside6.py.
+    # Do not import PySide6 here: wait until the application's normal imports
+    # run after all PySide6 runtime hooks have configured DLL search paths.
+    original_import = builtins.__import__
+
+    def import_with_smoke(*args: Any, **kwargs: Any) -> Any:
+        result = original_import(*args, **kwargs)
+        if _wrap_qapplication_exec():
+            builtins.__import__ = original_import
+        return result
+
+    builtins.__import__ = import_with_smoke
+    if _wrap_qapplication_exec():
+        builtins.__import__ = original_import
 
 
 _install_smoke_exit()
